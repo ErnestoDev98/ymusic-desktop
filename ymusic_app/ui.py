@@ -12,7 +12,17 @@ import time
 from dataclasses import dataclass, field
 
 import requests
-from PySide6.QtCore import QByteArray, QObject, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QByteArray,
+    QMimeData,
+    QObject,
+    QSize,
+    QStringListModel,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -28,6 +38,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -59,10 +70,13 @@ from .backend import (
     YtMusicError,
     download_audio,
     download_to_cache,
+    AUDIO_EXTENSIONS,
     fetch_playlist,
     filter_songs,
     get_song_info,
     needs_ytdlp_update,
+    read_local_audio,
+    scan_audio_files,
     parse_youtube_playlist_url,
     parse_youtube_url,
     resolve_stream,
@@ -84,11 +98,15 @@ from .store import (
     load_config,
     load_downloads,
     load_favorites,
+    add_local_track,
     load_history,
+    load_local_library,
     load_playlists,
     load_queue,
     log_event,
     prune_cache_index,
+    push_search_history,
+    save_local_library,
     save_cache_index,
     save_config,
     save_downloads,
@@ -171,6 +189,90 @@ class ReorderListWidget(QListWidget):
         self.order_changed.emit()
 
 
+SONGS_MIME = "application/x-ymusic-songs"
+
+
+def songs_to_mime(songs: list[Song]) -> QMimeData:
+    """Empaqueta canciones como MIME para arrastrarlas a una playlist."""
+    data = QMimeData()
+    payload = json.dumps([s.to_dict() for s in songs], ensure_ascii=False)
+    data.setData(SONGS_MIME, payload.encode("utf-8"))
+    data.setText(", ".join(s.title for s in songs[:3]))
+    return data
+
+
+def songs_from_mime(mime) -> list[Song]:
+    """Extrae las canciones de un MIME creado con songs_to_mime."""
+    if mime is None or not mime.hasFormat(SONGS_MIME):
+        return []
+    try:
+        raw = bytes(mime.data(SONGS_MIME)).decode("utf-8")
+        items = json.loads(raw)
+    except Exception:
+        return []
+    songs: list[Song] = []
+    seen: set[str] = set()
+    for data in items if isinstance(items, list) else []:
+        if isinstance(data, dict) and data.get("id"):
+            song = Song.from_dict(data)
+            if song.id not in seen:
+                seen.add(song.id)
+                songs.append(song)
+    return songs
+
+
+class SongTableWidget(QTableWidget):
+    """Tabla de resultados que se puede arrastrar a una playlist."""
+
+    def mimeData(self, items):  # noqa: N802 (API de Qt)
+        songs: list[Song] = []
+        seen: set[str] = set()
+        for item in items or []:
+            song = item.data(Qt.UserRole) if item is not None else None
+            if isinstance(song, Song) and song.id not in seen:
+                seen.add(song.id)
+                songs.append(song)
+        if not songs:
+            return super().mimeData(items)
+        return songs_to_mime(songs)
+
+
+class PlaylistDropList(QListWidget):
+    """Lista de playlists que acepta canciones arrastradas desde la búsqueda."""
+
+    songs_dropped = Signal(str, object)
+
+    def _has_songs(self, event) -> bool:
+        mime = event.mimeData()
+        return mime is not None and mime.hasFormat(SONGS_MIME)
+
+    def dragEnterEvent(self, event) -> None:
+        if self._has_songs(event):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:
+        if self._has_songs(event):
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event) -> None:
+        songs = songs_from_mime(event.mimeData())
+        if not songs:
+            super().dropEvent(event)
+            return
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        item = self.itemAt(pos)
+        if item is None:
+            event.ignore()
+            return
+        name = str(item.data(Qt.UserRole) or item.text())
+        self.songs_dropped.emit(name, songs)
+        event.acceptProposedAction()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, config: dict, persist: bool = True, enable_tray: bool = True) -> None:
         super().__init__()
@@ -196,6 +298,7 @@ class MainWindow(QMainWindow):
         self._shuffle_used: set[int] = set()
         self.playlists: list[dict] = load_playlists()
         self.downloads: list[dict] = load_downloads()
+        self.local_tracks: list[dict] = load_local_library()
         self.favorites: list[dict] = load_favorites()
         self.history: list[dict] = load_history()
         self.cache_index: list[dict] = load_cache_index()
@@ -211,7 +314,7 @@ class MainWindow(QMainWindow):
         self._awaiting_start = False
         self._seeking = False
         self.dl_tasks: list[DownloadTask] = []
-        self._dl_running: DownloadTask | None = None
+        self._dl_active: dict[int, DownloadTask] = {}
         self._dl_next_id = 1
         self._dl_rows: dict[int, int] = {}
         self._dl_bars: dict[int, QProgressBar] = {}
@@ -278,6 +381,7 @@ class MainWindow(QMainWindow):
         elif self.player:
             self.player.set_volume(int(self.cfg.get("volume", 80)))
             self.slider_volume.setValue(int(self.cfg.get("volume", 80)))
+            self._apply_equalizer()
         log_event(
             f"Inicio YMusic Desktop {__version__} | yt-dlp {ytdlp_version()} | "
             f"Python {sys.version.split()[0]} | frozen={getattr(sys, 'frozen', False)} | "
@@ -307,6 +411,13 @@ class MainWindow(QMainWindow):
         self.edt_search.setPlaceholderText("Buscar canciones, artistas o álbumes en YouTube…")
         self.edt_search.setMinimumWidth(280)
         self.edt_search.returnPressed.connect(self.on_search)
+        self._search_model = QStringListModel(
+            [str(x) for x in (self.cfg.get("search_history") or [])], self
+        )
+        self._search_completer = QCompleter(self._search_model, self)
+        self._search_completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self._search_completer.setFilterMode(Qt.MatchContains)
+        self.edt_search.setCompleter(self._search_completer)
         top_l.addWidget(self.edt_search, 1)
 
         self.btn_search = QPushButton("Buscar")
@@ -461,7 +572,10 @@ class MainWindow(QMainWindow):
         actions.addStretch(1)
         lay.addLayout(actions)
 
-        self.table_search = QTableWidget(0, 3)
+        self.table_search = SongTableWidget(0, 3)
+        self.table_search.setDragEnabled(True)
+        self.table_search.setDragDropMode(QAbstractItemView.DragOnly)
+        self.table_search.setDefaultDropAction(Qt.CopyAction)
         self.table_search.setHorizontalHeaderLabels(["Título", "Canal", "Duración"])
         self.table_search.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table_search.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -537,10 +651,13 @@ class MainWindow(QMainWindow):
 
         left = QVBoxLayout()
         left.setSpacing(8)
-        self.list_playlists = QListWidget()
+        self.list_playlists = PlaylistDropList()
         self.list_playlists.setObjectName("playlistList")
         self.list_playlists.setMaximumWidth(260)
+        self.list_playlists.setAcceptDrops(True)
+        self.list_playlists.setDragDropMode(QAbstractItemView.DropOnly)
         self.list_playlists.currentRowChanged.connect(self._on_playlist_selected)
+        self.list_playlists.songs_dropped.connect(self._on_playlist_songs_dropped)
         left.addWidget(self.list_playlists, 1)
         pl_btns = QHBoxLayout()
         pl_btns.setSpacing(6)
@@ -634,8 +751,10 @@ class MainWindow(QMainWindow):
             self._action_button("▶  Reproducir (offline)", self.on_play_download_selected, primary=True)
         )
         actions.addWidget(self._action_button("Abrir carpeta", self.on_open_download_folder))
+        actions.addWidget(self._action_button("Añadir archivos…", self.on_add_local_files))
+        actions.addWidget(self._action_button("Añadir carpeta…", self.on_add_local_folder))
         actions.addWidget(
-            self._action_button("Quitar de descargas", self.on_remove_download_selected)
+            self._action_button("Quitar de la biblioteca", self.on_remove_download_selected)
         )
         actions.addStretch(1)
         lay.addLayout(actions)
@@ -666,6 +785,7 @@ class MainWindow(QMainWindow):
         actions.addStretch(1)
         lay.addLayout(actions)
         self.list_favorites = QListWidget()
+        self.list_favorites.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.list_favorites.itemDoubleClicked.connect(
             lambda _it: self.on_play_favorite_selected()
         )
@@ -694,6 +814,7 @@ class MainWindow(QMainWindow):
         actions.addStretch(1)
         lay.addLayout(actions)
         self.list_history = QListWidget()
+        self.list_history.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.list_history.itemDoubleClicked.connect(
             lambda _it: self.on_play_history_selected()
         )
@@ -856,7 +977,21 @@ class MainWindow(QMainWindow):
             }
         else:
             self._last_search = {"mode": "query", "text": text, "offset": 0}
+            self._remember_search(text)
         self._start_search(append=False)
+
+    def _remember_search(self, text: str) -> None:
+        text = (text or "").strip()
+        if not text:
+            return
+        history = push_search_history(self.cfg.get("search_history") or [], text)
+        self.cfg["search_history"] = history
+        try:
+            self._search_model.setStringList(history)
+        except Exception:
+            pass
+        if self._persist:
+            save_config(self.cfg)
 
     def on_load_more(self) -> None:
         if self._loading_search or not self._last_search:
@@ -1428,6 +1563,11 @@ class MainWindow(QMainWindow):
             lambda _checked=False, ss=list(songs): self._prompt_new_playlist(ss)
         )
 
+    def _on_playlist_songs_dropped(self, name: str, songs) -> None:
+        if not any(pl.get("name") == name for pl in self.playlists):
+            return
+        self._add_songs_to_playlist(name, list(songs or []))
+
     def _add_songs_to_playlist(self, name: str, songs: list[Song]) -> None:
         added = 0
         for song in songs:
@@ -1460,19 +1600,62 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------- descargas
     def _refresh_downloads_ui(self) -> None:
         self.list_downloads.clear()
-        for data in self.downloads:
-            song = Song.from_dict(data)
-            exists = bool(song.local_path and os.path.isfile(song.local_path))
-            text = song.title
-            if song.channel:
-                text += f"  —  {song.channel}"
-            text += f"   [{song.duration_text}]"
-            if not exists:
-                text += "   (archivo no encontrado)"
-            item = QListWidgetItem(text)
-            item.setData(Qt.UserRole, song)
-            self.list_downloads.addItem(item)
+        for kind, source in (("download", self.downloads), ("local", self.local_tracks)):
+            for index, data in enumerate(source):
+                song = Song.from_dict(data)
+                exists = bool(song.local_path and os.path.isfile(song.local_path))
+                text = song.title
+                if song.channel:
+                    text += f"  —  {song.channel}"
+                text += f"   [{song.duration_text}]"
+                if kind == "local":
+                    text += "   · Archivo local"
+                if not exists:
+                    text += "   (archivo no encontrado)"
+                item = QListWidgetItem(text)
+                item.setData(Qt.UserRole, song)
+                item.setData(Qt.UserRole + 1, (kind, index))
+                self.list_downloads.addItem(item)
         self._highlight_current_in(self.list_downloads)
+
+    def on_add_local_files(self) -> None:
+        patterns = " ".join("*" + ext for ext in AUDIO_EXTENSIONS)
+        files, _selected = QFileDialog.getOpenFileNames(
+            self,
+            "Añadir archivos de audio a la biblioteca",
+            "",
+            f"Audio ({patterns});;Todos los archivos (*.*)",
+        )
+        if files:
+            self.add_local_paths(files)
+
+    def on_add_local_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Añadir carpeta de música", "")
+        if not folder:
+            return
+        self.add_local_paths(scan_audio_files(folder))
+
+    def add_local_paths(self, paths) -> int:
+        """Añade archivos de audio locales a la biblioteca (sin duplicados)."""
+        added = 0
+        skipped = 0
+        for path in paths or []:
+            entry = read_local_audio(str(path))
+            if entry is None:
+                skipped += 1
+                continue
+            if add_local_track(self.local_tracks, entry):
+                added += 1
+            else:
+                skipped += 1
+        if added:
+            save_local_library(self.local_tracks)
+            self._refresh_downloads_ui()
+        message = f"{added} archivo(s) local(es) añadido(s) a la biblioteca"
+        if skipped:
+            message += f" ({skipped} omitido(s))"
+        self._status(message + ".")
+        return added
 
     def on_play_download_selected(self) -> None:
         item = self.list_downloads.currentItem()
@@ -1493,22 +1676,32 @@ class MainWindow(QMainWindow):
 
     def on_remove_download_selected(self) -> None:
         row = self.list_downloads.currentRow()
-        if row < 0 or row >= len(self.downloads):
+        if row < 0:
             return
+        item = self.list_downloads.item(row)
+        info = item.data(Qt.UserRole + 1) if item is not None else None
+        kind, index = info if isinstance(info, tuple) and len(info) == 2 else ("download", row)
+        source = self.local_tracks if kind == "local" else self.downloads
+        if not isinstance(index, int) or index < 0 or index >= len(source):
+            return
+        origin = "la biblioteca local" if kind == "local" else "la lista de descargas"
         if (
             QMessageBox.question(
                 self,
-                "Quitar de descargas",
-                "¿Quitar esta canción de la lista de descargas? El archivo no se borra del disco.",
+                "Quitar de la biblioteca" if kind == "local" else "Quitar de descargas",
+                f"¿Quitar esta canción de {origin}? El archivo no se borra del disco.",
             )
             != QMessageBox.Yes
         ):
             return
-        self.downloads.pop(row)
-        save_downloads(self.downloads)
+        source.pop(index)
+        if kind == "local":
+            save_local_library(self.local_tracks)
+        else:
+            save_downloads(self.downloads)
         self._refresh_downloads_ui()
         self._refresh_search_view()
-        self._status("Canción quitada de la lista de descargas.")
+        self._status("Canción quitada de la biblioteca.")
 
     def enqueue_downloads(self, songs: list[Song]) -> None:
         added = 0
@@ -1602,12 +1795,21 @@ class MainWindow(QMainWindow):
             return self.dl_tasks[row]
         return None
 
+    def _max_concurrent_downloads(self) -> int:
+        try:
+            return max(1, min(3, int(self.cfg.get("max_concurrent_downloads", 1))))
+        except (TypeError, ValueError):
+            return 1
+
     def _pump_downloads(self) -> None:
-        if self._dl_running is not None:
-            return
-        task = next((t for t in self.dl_tasks if t.status == "queued"), None)
-        if task is None:
-            return
+        limit = self._max_concurrent_downloads()
+        while len(self._dl_active) < limit:
+            task = next((t for t in self.dl_tasks if t.status == "queued"), None)
+            if task is None:
+                return
+            self._start_download_task(task)
+
+    def _start_download_task(self, task: DownloadTask) -> None:
         task.status = "downloading"
         task.percent = 0
         task.error = ""
@@ -1615,8 +1817,9 @@ class MainWindow(QMainWindow):
         task.cancel_event.clear()
         task.pause_event.set()
         task.attempts += 1
-        self._dl_running = task
+        self._dl_active[task.task_id] = task
         self._update_dlq_task(task)
+        self._dl_summary_reported = None
         dest = self.cfg.get("download_dir") or default_download_dir()
         cfg = dict(self.cfg)
         self._status(f"Descargando: {task.song.title} (0%)")
@@ -1655,7 +1858,7 @@ class MainWindow(QMainWindow):
 
     def _on_dl_done(self, task_id: int, path: str) -> None:
         task = self._find_dl_task(task_id)
-        self._dl_running = None
+        self._dl_active.pop(task_id, None)
         if task is not None:
             task.status = "done"
             task.percent = 100
@@ -1680,7 +1883,7 @@ class MainWindow(QMainWindow):
 
     def _on_dl_failed(self, task_id: int, message: str) -> None:
         task = self._find_dl_task(task_id)
-        self._dl_running = None
+        self._dl_active.pop(task_id, None)
         if task is not None:
             if task.attempts < task.max_attempts:
                 task.status = "queued"
@@ -1708,7 +1911,7 @@ class MainWindow(QMainWindow):
 
     def _on_dl_cancelled(self, task_id: int) -> None:
         task = self._find_dl_task(task_id)
-        self._dl_running = None
+        self._dl_active.pop(task_id, None)
         if task is not None:
             task.status = "cancelled"
             self._update_dlq_task(task)
@@ -1778,7 +1981,7 @@ class MainWindow(QMainWindow):
 
     def _check_downloads_finished(self) -> None:
         """Avisa por la bandeja cuando no queda nada activo en la cola de descargas."""
-        if self._dl_running is not None:
+        if self._dl_active:
             return
         if any(
             t.status in ("queued", "downloading", "paused", "cancelling")
@@ -2070,6 +2273,7 @@ class MainWindow(QMainWindow):
             if playing or paused:
                 self._awaiting_start = False
                 self._end_handled = False
+                self.player.reapply_equalizer()
             elif self.player.has_error():
                 self._awaiting_start = False
                 self._end_handled = True
@@ -2550,60 +2754,76 @@ class MainWindow(QMainWindow):
             parts.append(f"{removed} quitada(s) de favoritos")
         self._status("; ".join(parts) + ".")
 
+    def _selected_songs_in(self, widget: QListWidget) -> list[Song]:
+        """Canciones seleccionadas en una lista (en orden de fila)."""
+        items = sorted(widget.selectedItems(), key=lambda it: widget.row(it))
+        songs: list[Song] = []
+        for item in items:
+            song = item.data(Qt.UserRole)
+            if isinstance(song, Song):
+                songs.append(song)
+        return songs
+
+    def _add_songs_to_queue(self, songs: list[Song], label: str = "") -> None:
+        if not songs:
+            return
+        for song in songs:
+            self.queue.append(song)
+        self._shuffle_used.clear()
+        self._refresh_queue_list()
+        self._persist_queue()
+        if len(songs) == 1:
+            self._status("Añadida a la cola: " + songs[0].title)
+        else:
+            self._status(f"{len(songs)} canción(es) añadida(s) a la cola.")
+
     def on_play_favorite_selected(self) -> None:
-        item = self.list_favorites.currentItem()
-        if item is None:
+        songs = self._selected_songs_in(self.list_favorites)
+        if not songs:
             self._status("Selecciona un favorito primero.")
             return
-        song = item.data(Qt.UserRole)
-        if isinstance(song, Song):
-            self.play_song(song)
+        self.play_song(songs[0])
 
     def on_add_favorite_to_queue(self) -> None:
-        item = self.list_favorites.currentItem()
-        if item is None:
-            self._status("Selecciona un favorito primero.")
+        songs = self._selected_songs_in(self.list_favorites)
+        if not songs:
+            self._status("Selecciona favoritos primero.")
             return
-        song = item.data(Qt.UserRole)
-        if isinstance(song, Song):
-            self.queue.append(song)
-            self._shuffle_used.clear()
-            self._refresh_queue_list()
-            self._persist_queue()
-            self._status("Añadida a la cola: " + song.title)
+        self._add_songs_to_queue(songs)
 
     def on_remove_favorite_selected(self) -> None:
-        row = self.list_favorites.currentRow()
-        if row < 0 or row >= len(self.favorites):
+        songs = self._selected_songs_in(self.list_favorites)
+        if not songs:
             self._status("Selecciona un favorito primero.")
             return
-        removed = self.favorites.pop(row)
+        ids = {s.id for s in songs}
+        before = len(self.favorites)
+        self.favorites[:] = [f for f in self.favorites if str(f.get("id")) not in ids]
+        if len(self.favorites) == before:
+            return
         save_favorites(self.favorites)
         self._refresh_favorites_ui()
         self._refresh_search_view()
-        self._status(f"Quitada de favoritos: {removed.get('title', 'canción')}")
+        removed = before - len(self.favorites)
+        self._status(
+            f"Quitada de favoritos: {songs[0].title}"
+            if removed == 1
+            else f"{removed} canción(es) quitada(s) de favoritos."
+        )
 
     def on_play_history_selected(self) -> None:
-        item = self.list_history.currentItem()
-        if item is None:
+        songs = self._selected_songs_in(self.list_history)
+        if not songs:
             self._status("Selecciona una canción del historial.")
             return
-        song = item.data(Qt.UserRole)
-        if isinstance(song, Song):
-            self.play_song(song)
+        self.play_song(songs[0])
 
     def on_add_history_to_queue(self) -> None:
-        item = self.list_history.currentItem()
-        if item is None:
-            self._status("Selecciona una canción del historial.")
+        songs = self._selected_songs_in(self.list_history)
+        if not songs:
+            self._status("Selecciona canciones del historial.")
             return
-        song = item.data(Qt.UserRole)
-        if isinstance(song, Song):
-            self.queue.append(song)
-            self._shuffle_used.clear()
-            self._refresh_queue_list()
-            self._persist_queue()
-            self._status("Añadida a la cola: " + song.title)
+        self._add_songs_to_queue(songs)
 
     def on_clear_history(self) -> None:
         if not self.history:
@@ -2975,6 +3195,17 @@ class MainWindow(QMainWindow):
         return super().nativeEvent(eventType, message)
 
     # ------------------------------------------------------------- ajustes
+    def _apply_equalizer(self) -> None:
+        if self.player is None:
+            return
+        try:
+            self.player.set_equalizer(
+                str(self.cfg.get("equalizer_preset") or "off"),
+                self.cfg.get("equalizer_bands") or [],
+            )
+        except Exception:
+            pass
+
     def _apply_theme(self, theme: str) -> None:
         self.cfg["theme"] = theme
         self.pal = palette(theme)
@@ -3014,6 +3245,7 @@ class MainWindow(QMainWindow):
         self.cfg.update(new_cfg)
         if self.cfg.get("theme") != old_theme:
             self._apply_theme(self.cfg["theme"])
+        self._apply_equalizer()
         save_config(self.cfg)
         try:
             self.cache_index = prune_cache_index(

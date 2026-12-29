@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import os
 import re
@@ -29,6 +30,43 @@ except Exception:  # pragma: no cover
     vlc = None
 
 VIDEO_ID_RE = re.compile(r"^[0-9A-Za-z_-]{11}$")
+AUDIO_EXTENSIONS = (
+    ".mp3",
+    ".m4a",
+    ".webm",
+    ".flac",
+    ".ogg",
+    ".opus",
+    ".wav",
+    ".aac",
+    ".wma",
+)
+EQ_BAND_LABELS = (
+    "31 Hz",
+    "62 Hz",
+    "125 Hz",
+    "250 Hz",
+    "500 Hz",
+    "1 kHz",
+    "2 kHz",
+    "4 kHz",
+    "8 kHz",
+    "16 kHz",
+)
+EQ_PRESETS = (
+    ("Desactivado", "off"),
+    ("Normal (plano)", "Flat"),
+    ("Rock", "Rock"),
+    ("Pop", "Pop"),
+    ("Voces (Headphones)", "Headphones"),
+    ("Graves (Full bass)", "Full bass"),
+    ("Dance", "Dance"),
+    ("Party", "Party"),
+    ("Clásica", "Classical"),
+    ("Reggae", "Reggae"),
+    ("Techno", "Techno"),
+    ("Personalizado", "custom"),
+)
 AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio"
 STREAM_FORMATS = {
     "low": "worstaudio[ext=webm]/worstaudio[ext=m4a]/worstaudio/bestaudio",
@@ -88,6 +126,119 @@ def parse_youtube_playlist_url(text: str) -> str:
     if m:
         return f"https://www.youtube.com/playlist?list={m.group(1)}"
     return ""
+
+
+def eq_preset_names() -> list[str]:
+    """Nombres de los presets de ecualizador del VLC instalado."""
+    if vlc is None:
+        return []
+    try:
+        count = int(vlc.libvlc_audio_equalizer_get_preset_count())
+    except Exception:
+        return []
+    names: list[str] = []
+    for i in range(count):
+        try:
+            raw = vlc.libvlc_audio_equalizer_get_preset_name(i)
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", "replace")
+            names.append(str(raw))
+        except Exception:
+            continue
+    return names
+
+
+def eq_preset_index(name: str) -> int:
+    """Índice del preset de VLC por nombre (sin distinguir mayúsculas); -1 si no existe."""
+    target = str(name or "").strip().lower()
+    if not target:
+        return -1
+    for i, preset in enumerate(eq_preset_names()):
+        if preset.lower() == target:
+            return i
+    return -1
+
+
+def eq_preset_bands(name: str) -> list[float]:
+    """Amplificación por banda (dB) de un preset de VLC; lista vacía si no existe."""
+    if vlc is None:
+        return []
+    index = eq_preset_index(name)
+    if index < 0:
+        return []
+    try:
+        eq = vlc.libvlc_audio_equalizer_new_from_preset(index)
+        count = int(vlc.libvlc_audio_equalizer_get_band_count())
+        return [round(float(eq.get_amp_at_index(band)), 1) for band in range(count)]
+    except Exception:
+        return []
+
+
+def read_local_audio(path: str) -> dict | None:
+    """Lee etiquetas y duración de un archivo de audio local con mutagen.
+
+    Devuelve un dict listo para la biblioteca local, o None si no es un audio válido.
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in AUDIO_EXTENSIONS or not os.path.isfile(path):
+        return None
+    title = ""
+    artist = ""
+    duration = 0
+    try:
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(path, easy=True)
+        if audio is not None:
+            tags = audio.tags or {}
+            try:
+                value = tags.get("title")
+                title = str(value[0]).strip() if value else ""
+            except Exception:
+                title = ""
+            try:
+                value = tags.get("artist")
+                artist = str(value[0]).strip() if value else ""
+            except Exception:
+                artist = ""
+            info = getattr(audio, "info", None)
+            if info is not None:
+                duration = int(getattr(info, "length", 0) or 0)
+    except Exception:
+        pass
+    if not title:
+        title = os.path.splitext(os.path.basename(path))[0]
+    ident = "local:" + hashlib.md5(path.lower().encode("utf-8", "replace")).hexdigest()[:11]
+    return {
+        "id": ident,
+        "title": title,
+        "channel": artist,
+        "duration": duration,
+        "thumbnail": "",
+        "url": "",
+        "local_path": path,
+    }
+
+
+def scan_audio_files(folder: str, recursive: bool = True) -> list[str]:
+    """Devuelve los archivos de audio de una carpeta (o de sus subcarpetas)."""
+    found: list[str] = []
+    if not folder or not os.path.isdir(folder):
+        return found
+    try:
+        if recursive:
+            for root, _dirs, files in os.walk(folder):
+                for name in sorted(files):
+                    if os.path.splitext(name)[1].lower() in AUDIO_EXTENSIONS:
+                        found.append(os.path.join(root, name))
+        else:
+            for name in sorted(os.listdir(folder)):
+                path = os.path.join(folder, name)
+                if os.path.isfile(path) and os.path.splitext(name)[1].lower() in AUDIO_EXTENSIONS:
+                    found.append(path)
+    except OSError:
+        pass
+    return found
 
 
 def ytdlp_version() -> str:
@@ -992,6 +1143,9 @@ class VlcPlayer:
         except Exception as exc:  # noqa: BLE001
             raise YtMusicError(f"No se pudo iniciar VLC: {exc}") from exc
         self.current_url = ""
+        self._eq_preset = "off"
+        self._eq_bands: list[float] = []
+        self._eq = None
 
     @staticmethod
     def _add_headers(media, headers: dict | None) -> None:
@@ -1014,11 +1168,54 @@ class VlcPlayer:
         self.current_url = url
         self.player.set_media(media)
         self.player.play()
+        self._apply_equalizer()
 
     def play_file(self, path: str) -> None:
         self.current_url = ""
         self.player.set_media(self.instance.media_new_path(path))
         self.player.play()
+        self._apply_equalizer()
+
+    # -------- ecualizador
+    def set_equalizer(self, preset: str = "off", bands=None) -> bool:
+        """Aplica un preset de VLC ('Flat', 'Rock', …), 'custom' con 10 bandas, o 'off'."""
+        self._eq_preset = str(preset or "off")
+        try:
+            self._eq_bands = [float(v) for v in (bands or [])][:10]
+        except (TypeError, ValueError):
+            self._eq_bands = []
+        return self._apply_equalizer()
+
+    def reapply_equalizer(self) -> None:
+        if self._eq_preset and self._eq_preset != "off":
+            self._apply_equalizer()
+
+    def _apply_equalizer(self) -> bool:
+        if vlc is None:
+            return False
+        try:
+            if self._eq_preset in ("", "off"):
+                self.player.set_equalizer(None)
+                self._eq = None
+                return True
+            if self._eq_preset == "custom":
+                eq = vlc.AudioEqualizer()
+                for index, value in enumerate(self._eq_bands):
+                    try:
+                        eq.set_amp_at_index(float(value), index)
+                    except Exception:
+                        break
+            else:
+                index = eq_preset_index(self._eq_preset)
+                if index < 0:
+                    return False
+                eq = vlc.libvlc_audio_equalizer_new_from_preset(index)
+            self.player.set_equalizer(eq)
+            self._eq = eq
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log_event("set_equalizer: " + repr(exc))
+            return False
 
     def toggle_pause(self) -> None:
         if vlc is None:

@@ -23,6 +23,8 @@ CACHE_DIR = os.path.join(APP_DIR, "cache")
 CACHE_INDEX_PATH = os.path.join(APP_DIR, "cache.json")
 LOG_PATH = os.path.join(APP_DIR, "ymusic.log")
 YTDLP_DIR = os.path.join(APP_DIR, "pylibs")
+LOCAL_LIBRARY_PATH = os.path.join(APP_DIR, "local.json")
+SEARCH_HISTORY_LIMIT = 20
 
 
 def ensure_dirs() -> None:
@@ -81,6 +83,10 @@ def default_config() -> dict:
         "filter_max_duration": 0,  # minutos (0 = sin filtro)
         "auto_update_ytdlp": True,
         "last_ytdlp_update": 0,  # marca de tiempo de la última actualización automática
+        "equalizer_preset": "off",  # off | nombre de preset de VLC | custom
+        "equalizer_bands": [],  # 10 valores -20..20 cuando el preset es custom
+        "max_concurrent_downloads": 1,  # 1..3
+        "search_history": [],  # últimas búsquedas (más reciente primero)
     }
 
 
@@ -137,6 +143,21 @@ def load_config() -> dict:
         cfg["last_ytdlp_update"] = float(cfg.get("last_ytdlp_update", 0) or 0)
     except (TypeError, ValueError):
         cfg["last_ytdlp_update"] = 0.0
+    cfg["equalizer_preset"] = str(cfg.get("equalizer_preset") or "off")
+    try:
+        bands = [max(-20.0, min(20.0, float(v))) for v in (cfg.get("equalizer_bands") or [])]
+    except (TypeError, ValueError):
+        bands = []
+    cfg["equalizer_bands"] = bands[:10]
+    try:
+        cfg["max_concurrent_downloads"] = max(1, min(3, int(cfg.get("max_concurrent_downloads", 1))))
+    except (TypeError, ValueError):
+        cfg["max_concurrent_downloads"] = 1
+    history = cfg.get("search_history")
+    if isinstance(history, list):
+        cfg["search_history"] = [str(x) for x in history if str(x).strip()][:SEARCH_HISTORY_LIMIT]
+    else:
+        cfg["search_history"] = []
     cfg["start_with_windows"] = bool(cfg.get("start_with_windows", False))
     cfg["shuffle"] = bool(cfg.get("shuffle", False))
     cfg["close_to_tray"] = bool(cfg.get("close_to_tray", True))
@@ -386,6 +407,40 @@ def restore_backup(zip_path: str, app_dir: str | None = None) -> list[str]:
         with open(os.path.join(base, name), "wb") as fp:
             fp.write(data)
     return sorted(payload)
+
+
+def push_search_history(history: list[str], query: str, limit: int = SEARCH_HISTORY_LIMIT) -> list[str]:
+    """Devuelve el historial de búsquedas con `query` al principio, sin duplicados."""
+    text = (query or "").strip()
+    if not text:
+        return list(history or [])
+    rest = [h for h in (history or []) if str(h).strip().lower() != text.lower()]
+    return ([text] + [str(h) for h in rest])[: max(1, int(limit))]
+
+
+def load_local_library() -> list[dict]:
+    data = _read_json(LOCAL_LIBRARY_PATH)
+    if isinstance(data, list):
+        return [d for d in data if isinstance(d, dict) and d.get("local_path")]
+    return []
+
+
+def save_local_library(tracks: list[dict]) -> None:
+    _write_json(LOCAL_LIBRARY_PATH, tracks)
+
+
+def add_local_track(tracks: list[dict], track: dict) -> bool:
+    """Aañade una pista local a la biblioteca (sin duplicar por ruta). Devuelve True si era nueva."""
+    path = str(track.get("local_path") or "").strip()
+    if not path:
+        return False
+    normalized = os.path.normcase(os.path.abspath(path))
+    for item in tracks:
+        existing = str(item.get("local_path") or "")
+        if existing and os.path.normcase(os.path.abspath(existing)) == normalized:
+            return False
+    tracks.append(dict(track))
+    return True
 
 
 def prune_cache_index(entries: list[dict], limit_mb) -> list[dict]:

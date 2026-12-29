@@ -895,7 +895,7 @@ class M3Tests(unittest.TestCase):
         tasks[0].status = "done"
         tasks[1].status = "error"
         stub = SimpleNamespace(
-            _dl_running=None,
+            _dl_active={},
             dl_tasks=tasks,
             _dl_summary_reported=None,
             _status=lambda m: statuses.append(m),
@@ -912,6 +912,184 @@ class M3Tests(unittest.TestCase):
         tasks.append(DownloadTask(task_id=3, song=Song(id="c", title="C")))
         MainWindow._check_downloads_finished(stub)
         self.assertEqual(notes, [])
+
+
+class M4Tests(unittest.TestCase):
+    def test_push_search_history(self):
+        from ymusic_app.store import push_search_history
+
+        self.assertEqual(push_search_history([], "bad bunny"), ["bad bunny"])
+        h = push_search_history(["bad bunny"], "queen")
+        self.assertEqual(h, ["queen", "bad bunny"])
+        # repetir una búsqueda la sube al principio sin duplicarla (sin distinguir mayúsculas)
+        h = push_search_history(["queen", "bad bunny"], "BAD BUNNY")
+        self.assertEqual(h, ["BAD BUNNY", "queen"])
+        # vacío no cambia nada
+        self.assertEqual(push_search_history(["a"], "  "), ["a"])
+        # límite
+        many = push_search_history([f"q{i}" for i in range(30)], "nueva")
+        self.assertEqual(len(many), 20)
+        self.assertEqual(many[0], "nueva")
+
+    def test_config_eq_and_concurrency_keys(self):
+        old = (store.APP_DIR, store.CONFIG_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            store.APP_DIR = tmp
+            store.CONFIG_PATH = os.path.join(tmp, "config.json")
+            try:
+                cfg = store.load_config()
+                self.assertEqual(cfg["equalizer_preset"], "off")
+                self.assertEqual(cfg["equalizer_bands"], [])
+                self.assertEqual(cfg["max_concurrent_downloads"], 1)
+                self.assertEqual(cfg["search_history"], [])
+                cfg["equalizer_preset"] = "custom"
+                cfg["equalizer_bands"] = [3, 99, -99]
+                cfg["max_concurrent_downloads"] = 9
+                cfg["search_history"] = ["a", "b", " "]
+                store.save_config(cfg)
+                again = store.load_config()
+                self.assertEqual(again["equalizer_preset"], "custom")
+                self.assertEqual(again["equalizer_bands"], [3.0, 20.0, -20.0])
+                self.assertEqual(again["max_concurrent_downloads"], 3)
+                self.assertEqual(again["search_history"], ["a", "b"])
+                store.save_config(dict(cfg, max_concurrent_downloads="x", search_history="nada"))
+                fixed = store.load_config()
+                self.assertEqual(fixed["max_concurrent_downloads"], 1)
+                self.assertEqual(fixed["search_history"], [])
+            finally:
+                store.APP_DIR, store.CONFIG_PATH = old
+
+    def test_equalizer_presets_and_bands(self):
+        from ymusic_app.backend import eq_preset_bands, eq_preset_index, eq_preset_names
+
+        names = eq_preset_names()
+        if not names:
+            self.skipTest("VLC no disponible para el ecualizador")
+        self.assertIn("Flat", names)
+        self.assertGreaterEqual(eq_preset_index("rock"), 0)
+        self.assertEqual(eq_preset_index("no existe"), -1)
+        self.assertEqual(eq_preset_index(""), -1)
+        bands = eq_preset_bands("Rock")
+        self.assertEqual(len(bands), 10)
+        self.assertTrue(any(abs(b) > 0.1 for b in bands))
+        self.assertEqual(eq_preset_bands("no existe"), [])
+
+    def test_vlc_set_equalizer(self):
+        try:
+            player = VlcPlayer()
+        except YtMusicError as exc:
+            self.skipTest(f"VLC no disponible: {exc}")
+        try:
+            self.assertTrue(player.set_equalizer("off"))
+            if not player.set_equalizer("Rock"):
+                self.skipTest("el VLC instalado no acepta ecualizador")
+            self.assertTrue(player.set_equalizer("custom", [2, 2, 1, 0, 0, 0, 1, 2, 3, 4]))
+            self.assertTrue(player.set_equalizer("off"))
+            self.assertTrue(player.set_equalizer("custom", [0] * 10))
+            self.assertFalse(player.set_equalizer("preset inexistente"))
+        finally:
+            player.release()
+
+    def test_read_local_audio_and_scan(self):
+        from ymusic_app.backend import read_local_audio, scan_audio_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = os.path.join(tmp, "Mi Cancion.wav")
+            with wave.open(wav, "w") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(8000)
+                w.writeframes(b"\x00\x00" * 8000)
+            entry = read_local_audio(wav)
+            self.assertIsNotNone(entry)
+            self.assertEqual(entry["title"], "Mi Cancion")
+            self.assertEqual(entry["local_path"], wav)
+            self.assertTrue(entry["id"].startswith("local:"))
+            self.assertEqual(entry["duration"], 1)
+            texto = os.path.join(tmp, "notas.txt")
+            with open(texto, "w", encoding="utf-8") as fp:
+                fp.write("hola")
+            self.assertIsNone(read_local_audio(texto))
+            self.assertIsNone(read_local_audio(os.path.join(tmp, "no_existe.mp3")))
+            found = scan_audio_files(tmp)
+            self.assertEqual(found, [wav])
+            self.assertEqual(scan_audio_files(os.path.join(tmp, "nada")), [])
+
+    def test_local_library_store(self):
+        old = (store.APP_DIR, store.LOCAL_LIBRARY_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            store.APP_DIR = tmp
+            store.LOCAL_LIBRARY_PATH = os.path.join(tmp, "local.json")
+            try:
+                tracks: list[dict] = []
+                t1 = {"id": "local:a", "title": "A", "local_path": os.path.join(tmp, "a.mp3")}
+                self.assertTrue(store.add_local_track(tracks, t1))
+                self.assertFalse(store.add_local_track(tracks, t1))
+                # misma ruta con otro id: sigue siendo duplicada
+                self.assertFalse(store.add_local_track(tracks, {**t1, "id": "local:b"}))
+                self.assertTrue(
+                    store.add_local_track(
+                        tracks,
+                        {"id": "local:b", "title": "B", "local_path": os.path.join(tmp, "b.mp3")},
+                    )
+                )
+                store.save_local_library(tracks)
+                loaded = store.load_local_library()
+                self.assertEqual(len(loaded), 2)
+                self.assertFalse(store.add_local_track(tracks, {"title": "sin ruta"}))
+            finally:
+                store.APP_DIR, store.LOCAL_LIBRARY_PATH = old
+
+    def test_songs_mime_roundtrip(self):
+        from ymusic_app.ui import songs_from_mime, songs_to_mime
+
+        songs = [
+            Song(id="a", title="A", channel="C", duration=10),
+            Song(id="b", title="B"),
+            Song(id="a", title="A repetida"),
+        ]
+        mime = songs_to_mime(songs)
+        back = songs_from_mime(mime)
+        self.assertEqual([s.id for s in back], ["a", "b"])
+        self.assertEqual(back[0].title, "A")
+        self.assertEqual(songs_from_mime(None), [])
+        from PySide6.QtCore import QMimeData
+
+        self.assertEqual(songs_from_mime(QMimeData()), [])
+
+    def test_max_concurrent_downloads_clamped(self):
+        from types import SimpleNamespace
+        from ymusic_app.ui import MainWindow
+
+        for value, expected in ((0, 1), (1, 1), (2, 2), (3, 3), (7, 3), ("x", 1), (None, 1)):
+            stub = SimpleNamespace(cfg={"max_concurrent_downloads": value})
+            self.assertEqual(MainWindow._max_concurrent_downloads(stub), expected)
+
+    def test_selected_songs_in(self):
+        from types import SimpleNamespace
+        from ymusic_app.ui import MainWindow
+
+        class Item:
+            def __init__(self, song):
+                self._song = song
+
+            def data(self, _role):
+                return self._song
+
+        class List:
+            def __init__(self, items):
+                self._items = items
+
+            def selectedItems(self):
+                return [self._items[1], self._items[0]]
+
+            def row(self, item):
+                return self._items.index(item)
+
+        items = [Item(Song(id="a", title="A")), Item(Song(id="b", title="B")), Item(None)]
+        stub = SimpleNamespace()
+        got = MainWindow._selected_songs_in(stub, List(items))
+        self.assertEqual([s.id for s in got], ["a", "b"])
 
 
 if __name__ == "__main__":

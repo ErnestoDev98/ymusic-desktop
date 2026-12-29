@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -24,10 +25,19 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSlider,
     QVBoxLayout,
 )
 
-from .backend import check_cookies_file, fetch_lyrics_data, update_ytdlp, ytdlp_version
+from .backend import (
+    EQ_BAND_LABELS,
+    EQ_PRESETS,
+    check_cookies_file,
+    eq_preset_bands,
+    fetch_lyrics_data,
+    update_ytdlp,
+    ytdlp_version,
+)
 from .store import APP_DIR, LOG_PATH, export_backup, log_event, restore_backup
 
 COOKIE_MODES = [
@@ -120,6 +130,28 @@ class SettingsDialog(QDialog):
         idx = self.cmb_theme.findData(self._config.get("theme", "dark"))
         self.cmb_theme.setCurrentIndex(max(0, idx))
         form.addRow("Tema", self.cmb_theme)
+
+        eq_row = QHBoxLayout()
+        self.cmb_eq = QComboBox()
+        for label, value in EQ_PRESETS:
+            self.cmb_eq.addItem(label, value)
+        idx = self.cmb_eq.findData(str(self._config.get("equalizer_preset", "off")))
+        self.cmb_eq.setCurrentIndex(max(0, idx))
+        eq_row.addWidget(self.cmb_eq, 1)
+        self.btn_eq_bands = QPushButton("Editar bandas…")
+        self.btn_eq_bands.setToolTip("Ajustar manualmente las 10 bandas del ecualizador")
+        self.btn_eq_bands.clicked.connect(self._edit_equalizer)
+        eq_row.addWidget(self.btn_eq_bands)
+        form.addRow("Ecualizador", eq_row)
+
+        self.cmb_parallel = QComboBox()
+        for n in (1, 2, 3):
+            self.cmb_parallel.addItem(
+                f"{n} descarga(s) a la vez" + (" (recomendado)" if n == 1 else ""), n
+            )
+        idx = self.cmb_parallel.findData(int(self._config.get("max_concurrent_downloads", 1)))
+        self.cmb_parallel.setCurrentIndex(max(0, idx))
+        form.addRow("Descargas simultáneas", self.cmb_parallel)
         layout.addLayout(form)
 
         self.chk_tray = QCheckBox("Cerrar la ventana a la bandeja del sistema (mini-reproductor)")
@@ -214,6 +246,21 @@ class SettingsDialog(QDialog):
         )
         if path:
             self.edt_cookies.setText(path)
+
+    def _edit_equalizer(self) -> None:
+        dlg = EqualizerDialog(
+            self,
+            str(self.cmb_eq.currentData() or "off"),
+            list(self._config.get("equalizer_bands") or []),
+        )
+        if dlg.exec() != QDialog.Accepted:
+            return
+        preset, bands = dlg.result_values()
+        self._config["equalizer_preset"] = preset
+        self._config["equalizer_bands"] = bands
+        idx = self.cmb_eq.findData(preset)
+        if idx >= 0:
+            self.cmb_eq.setCurrentIndex(idx)
 
     def _open_cookies_wizard(self) -> None:
         dlg = CookiesWizardDialog(self, self.edt_cookies.text().strip())
@@ -325,11 +372,119 @@ class SettingsDialog(QDialog):
         cfg["cache_limit_mb"] = self.cmb_cache.currentData()
         cfg["cookies_autofallback"] = bool(self.chk_autofallback.isChecked())
         cfg["auto_update_ytdlp"] = bool(self.chk_autoupdate.isChecked())
+        cfg["equalizer_preset"] = str(self.cmb_eq.currentData() or "off")
+        cfg["equalizer_bands"] = list(self._config.get("equalizer_bands") or [])
+        cfg["max_concurrent_downloads"] = int(self.cmb_parallel.currentData() or 1)
         cfg["stream_quality"] = self.cmb_quality.currentData()
         cfg["theme"] = self.cmb_theme.currentData()
         cfg["close_to_tray"] = bool(self.chk_tray.isChecked())
         cfg["start_with_windows"] = bool(self.chk_startup.isChecked())
         return cfg
+
+
+class EqualizerDialog(QDialog):
+    """Ecualizador: presets de VLC y 10 bandas ajustables a mano (dB de −20 a +20)."""
+
+    BAND_COUNT = 10
+
+    def __init__(self, parent, preset: str = "off", bands=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Ecualizador")
+        self.setMinimumWidth(560)
+        self._values = [float(v) for v in (bands or [])][: self.BAND_COUNT]
+        while len(self._values) < self.BAND_COUNT:
+            self._values.append(0.0)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 12)
+        layout.setSpacing(10)
+
+        top = QHBoxLayout()
+        lbl = QLabel("Preset:")
+        top.addWidget(lbl)
+        self.cmb_preset = QComboBox()
+        for label, value in EQ_PRESETS:
+            self.cmb_preset.addItem(label, value)
+        top.addWidget(self.cmb_preset, 1)
+        layout.addLayout(top)
+
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        self.sliders: list[QSlider] = []
+        self._lbl_values: list[QLabel] = []
+        for i in range(self.BAND_COUNT):
+            slider = QSlider(Qt.Vertical)
+            slider.setRange(-20, 20)
+            slider.setValue(int(round(self._values[i])))
+            slider.setFixedHeight(140)
+            slider.setToolTip(EQ_BAND_LABELS[i] + ": %+d dB" % slider.value())
+            slider.valueChanged.connect(self._on_slider_changed)
+            self.sliders.append(slider)
+            grid.addWidget(slider, 0, i)
+            lbl_val = QLabel(f"{int(round(self._values[i])):+d}")
+            lbl_val.setObjectName("muted")
+            lbl_val.setAlignment(Qt.AlignCenter)
+            self._lbl_values.append(lbl_val)
+            grid.addWidget(lbl_val, 1, i)
+            lbl_freq = QLabel(EQ_BAND_LABELS[i])
+            lbl_freq.setObjectName("muted")
+            lbl_freq.setAlignment(Qt.AlignCenter)
+            grid.addWidget(lbl_freq, 2, i)
+        layout.addLayout(grid)
+
+        hint = QLabel(
+            "Mueve las bandas para crear tu propio ajuste (se guarda como «Personalizado»). "
+            "El ecualizador depende del motor de VLC y se aplica al instante."
+        )
+        hint.setWordWrap(True)
+        hint.setObjectName("muted")
+        layout.addWidget(hint)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Aplicar")
+        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        idx = self.cmb_preset.findData(preset or "off")
+        self.cmb_preset.setCurrentIndex(max(0, idx))
+        self.cmb_preset.currentIndexChanged.connect(self._on_preset_changed)
+        self._load_preset(str(self.cmb_preset.currentData()))
+
+    def _load_preset(self, preset: str) -> None:
+        bands = eq_preset_bands(preset) if preset not in ("off", "custom") else []
+        if preset == "off":
+            bands = [0.0] * self.BAND_COUNT
+        if bands:
+            self._values = (bands + [0.0] * self.BAND_COUNT)[: self.BAND_COUNT]
+            self._update_sliders()
+
+    def _update_sliders(self) -> None:
+        for i, slider in enumerate(self.sliders):
+            slider.blockSignals(True)
+            slider.setValue(int(round(self._values[i])))
+            slider.blockSignals(False)
+            self._lbl_values[i].setText(f"{int(round(self._values[i])):+d}")
+
+    def _on_preset_changed(self, _index) -> None:
+        self._load_preset(str(self.cmb_preset.currentData()))
+
+    def _on_slider_changed(self, value: int) -> None:
+        self._values = [float(s.value()) for s in self.sliders]
+        for i, lbl in enumerate(self._lbl_values):
+            lbl.setText(f"{int(self.sliders[i].value()):+d}")
+        if str(self.cmb_preset.currentData()) != "custom":
+            idx = self.cmb_preset.findData("custom")
+            if idx >= 0:
+                self.cmb_preset.blockSignals(True)
+                self.cmb_preset.setCurrentIndex(idx)
+                self.cmb_preset.blockSignals(False)
+
+    def result_values(self) -> tuple[str, list[float]]:
+        preset = str(self.cmb_preset.currentData() or "off")
+        bands = [float(s.value()) for s in self.sliders]
+        return preset, bands
 
 
 class CookiesWizardDialog(QDialog):
