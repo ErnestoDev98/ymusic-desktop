@@ -307,6 +307,64 @@ def apply_cookies(opts: dict, config: dict | None) -> None:
             opts["cookiefile"] = cookies_file
 
 
+def check_cookies_file(path: str) -> tuple[bool, str]:
+    """Comprueba un cookies.txt en formato Netscape. Devuelve (ok, mensaje amigable)."""
+    path = (path or "").strip()
+    if not path:
+        return False, "No se indicó ningún archivo de cookies."
+    if not os.path.isfile(path):
+        return False, "El archivo no existe: " + path
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fp:
+            lines = fp.read(400_000).splitlines()
+    except OSError as exc:
+        return False, "No se pudo leer el archivo: " + str(exc)[:120]
+    header_ok = any(
+        "# netscape http cookie file" in line.lower() or "# http cookie file" in line.lower()
+        for line in lines[:5]
+    )
+    total = 0
+    youtube = 0
+    expired = 0
+    now = time.time()
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) < 7:
+            continue
+        total += 1
+        domain = parts[0].lower()
+        if "youtube.com" in domain or "google.com" in domain:
+            youtube += 1
+            try:
+                expiry = int(float(parts[4]))
+                if expiry and expiry < now:
+                    expired += 1
+            except (TypeError, ValueError):
+                pass
+    if total == 0:
+        return (
+            False,
+            "El archivo no contiene cookies en formato Netscape "
+            "(cabecera «# Netscape HTTP Cookie File» y columnas separadas por tabuladores).",
+        )
+    if youtube == 0:
+        return (
+            False,
+            f"El archivo tiene {total} cookie(s), pero ninguna de youtube.com/google.com. "
+            "Abre youtube.com en el navegador iniciando sesión y vuelve a exportarlas.",
+        )
+    message = f"{total} cookie(s), {youtube} de YouTube"
+    if expired:
+        message += f" ({expired} caducadas)"
+    if not header_ok:
+        message += ". Aviso: falta la cabecera Netscape; yt-dlp podría rechazarlo."
+        return True, message
+    return True, message + ". El archivo parece correcto."
+
+
 def _base_opts(config: dict | None) -> dict:
     opts = {
         "quiet": True,
@@ -363,6 +421,32 @@ def sort_songs(songs: list[Song], sort_by: str) -> list[Song]:
     if sort_by == "duration_desc":
         return sorted(songs, key=lambda x: -int(x.duration or 0))
     return list(songs)
+
+
+def filter_songs(
+    songs: list[Song],
+    hidden_ids=(),
+    min_duration: int = 0,
+    max_duration: int = 0,
+) -> list[Song]:
+    """Filtra resultados: oculta los ids indicados y aplica límites de duración (segundos).
+
+    Un límite en 0 significa «sin límite». Si hay algún filtro de duración activo, las
+    canciones con duración desconocida (0) se descartan.
+    """
+    hidden = {str(x) for x in (hidden_ids or ())}
+    min_s = max(0, int(min_duration or 0))
+    max_s = max(0, int(max_duration or 0))
+    result: list[Song] = []
+    for song in songs:
+        if str(song.id) in hidden:
+            continue
+        duration = int(song.duration or 0)
+        if min_s or max_s:
+            if duration <= 0 or duration < min_s or (max_s and duration > max_s):
+                continue
+        result.append(song)
+    return result
 
 
 def _require_ytdlp() -> None:
@@ -804,6 +888,24 @@ def _py_version_file(dir_path: str) -> str:
         return m.group(1) if m else ""
     except OSError:
         return ""
+
+
+YTDLP_UPDATE_INTERVAL_DAYS = 7
+
+
+def needs_ytdlp_update(config: dict | None, now: float | None = None) -> bool:
+    """True si toca actualizar yt-dlp: está activado y nunca se hizo o pasaron 7 días."""
+    cfg = config or {}
+    if not bool(cfg.get("auto_update_ytdlp", True)):
+        return False
+    try:
+        last = float(cfg.get("last_ytdlp_update", 0) or 0)
+    except (TypeError, ValueError):
+        last = 0.0
+    current = time.time() if now is None else float(now)
+    if last <= 0:
+        return True
+    return (current - last) >= YTDLP_UPDATE_INTERVAL_DAYS * 86400
 
 
 def update_ytdlp() -> tuple[bool, str]:

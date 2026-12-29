@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .backend import fetch_lyrics_data, update_ytdlp, ytdlp_version
+from .backend import check_cookies_file, fetch_lyrics_data, update_ytdlp, ytdlp_version
 from .store import APP_DIR, LOG_PATH, log_event
 
 COOKIE_MODES = [
@@ -67,6 +67,10 @@ class SettingsDialog(QDialog):
         self.btn_browse_cookies.clicked.connect(self._browse_cookies)
         cookies_row.addWidget(self.edt_cookies, 1)
         cookies_row.addWidget(self.btn_browse_cookies)
+        self.btn_cookies_wizard = QPushButton("Asistente…")
+        self.btn_cookies_wizard.setToolTip("Guía paso a paso para exportar cookies.txt")
+        self.btn_cookies_wizard.clicked.connect(self._open_cookies_wizard)
+        cookies_row.addWidget(self.btn_cookies_wizard)
         form.addRow("Cookies de YouTube", cookies_row)
 
         dl_row = QHBoxLayout()
@@ -133,6 +137,12 @@ class SettingsDialog(QDialog):
         )
         layout.addWidget(self.chk_autofallback)
 
+        self.chk_autoupdate = QCheckBox(
+            "Actualizar yt-dlp automáticamente cada 7 días (al iniciar)"
+        )
+        self.chk_autoupdate.setChecked(bool(self._config.get("auto_update_ytdlp", True)))
+        layout.addWidget(self.chk_autoupdate)
+
         hint = QLabel(
             "Si YouTube muestra «Sign in to confirm you're not a bot», desactiva la VPN "
             "o usa cookies de tu navegador. Para Edge/Chrome, ciérralo antes de "
@@ -190,6 +200,18 @@ class SettingsDialog(QDialog):
         if path:
             self.edt_cookies.setText(path)
 
+    def _open_cookies_wizard(self) -> None:
+        dlg = CookiesWizardDialog(self, self.edt_cookies.text().strip())
+        if dlg.exec() != QDialog.Accepted:
+            return
+        path = dlg.selected_path()
+        if path:
+            self.edt_cookies.setText(path)
+            idx = self.cmb_cookies.findData("file")
+            if idx >= 0:
+                self.cmb_cookies.setCurrentIndex(idx)
+        self._sync_cookies()
+
     def _browse_download(self) -> None:
         folder = QFileDialog.getExistingDirectory(
             self, "Carpeta de descargas", self.edt_download.text() or ""
@@ -231,11 +253,108 @@ class SettingsDialog(QDialog):
         cfg["mp3_bitrate"] = self.cmb_bitrate.currentData()
         cfg["cache_limit_mb"] = self.cmb_cache.currentData()
         cfg["cookies_autofallback"] = bool(self.chk_autofallback.isChecked())
+        cfg["auto_update_ytdlp"] = bool(self.chk_autoupdate.isChecked())
         cfg["stream_quality"] = self.cmb_quality.currentData()
         cfg["theme"] = self.cmb_theme.currentData()
         cfg["close_to_tray"] = bool(self.chk_tray.isChecked())
         cfg["start_with_windows"] = bool(self.chk_startup.isChecked())
         return cfg
+
+
+class CookiesWizardDialog(QDialog):
+    """Guía paso a paso para exportar cookies.txt y comprobación del archivo."""
+
+    def __init__(self, parent, current_path: str = "") -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Asistente de cookies de YouTube")
+        self.setMinimumWidth(620)
+        self._path = current_path or ""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 18, 18, 14)
+        layout.setSpacing(10)
+
+        title = QLabel("Cómo obtener un cookies.txt")
+        title.setObjectName("nowTitle")
+        layout.addWidget(title)
+
+        steps = QLabel(
+            "1. Abre tu navegador (Chrome, Edge o Firefox) e inicia sesión en youtube.com.\n"
+            "   Si ya no te pide verificación, no necesitas cookies: déjalo en «Sin cookies».\n"
+            "2. Instala una extensión exportadora de cookies en formato Netscape, por ejemplo\n"
+            "   «Get cookies.txt LOCALLY» (Chrome/Edge) o «cookies.txt» (Firefox).\n"
+            "3. Entra en https://www.youtube.com y pulsa el icono de la extensión → Exportar.\n"
+            "4. Guarda el archivo (cookies.txt) en una carpeta que no borres, por ejemplo\n"
+            "   C:\\Users\\<tu usuario>\\Documents\\cookies.txt\n"
+            "5. Púlsa «Comprobar archivo…» aquí abajo y, si es correcto, «Usar este archivo»."
+        )
+        steps.setWordWrap(True)
+        steps.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(steps)
+
+        note = QLabel(
+            "Las cookies son como tu contraseña: no las compartas ni las subas a Internet. "
+            "Caducan cada cierto tiempo; si vuelve a fallar, expórtalas de nuevo."
+        )
+        note.setWordWrap(True)
+        note.setObjectName("muted")
+        layout.addWidget(note)
+
+        path_row = QHBoxLayout()
+        self.edt_path = QLineEdit(self._path)
+        self.edt_path.setPlaceholderText("Ruta de cookies.txt")
+        path_row.addWidget(self.edt_path, 1)
+        self.btn_browse = QPushButton("Elegir archivo…")
+        self.btn_browse.clicked.connect(self._browse)
+        path_row.addWidget(self.btn_browse)
+        self.btn_check = QPushButton("Comprobar archivo…")
+        self.btn_check.clicked.connect(self._check)
+        path_row.addWidget(self.btn_check)
+        layout.addLayout(path_row)
+
+        self.lbl_result = QLabel("")
+        self.lbl_result.setWordWrap(True)
+        self.lbl_result.setObjectName("muted")
+        layout.addWidget(self.lbl_result)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Usar este archivo")
+        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        buttons.accepted.connect(self._accept_if_valid)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _browse(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Selecciona cookies.txt",
+            self.edt_path.text() or "",
+            "Archivos de cookies (*.txt);;Todos los archivos (*.*)",
+        )
+        if path:
+            self.edt_path.setText(path)
+            self._check()
+
+    def _check(self) -> bool:
+        ok, message = check_cookies_file(self.edt_path.text())
+        self.lbl_result.setText(("✔ " if ok else "✖ ") + message)
+        return ok
+
+    def _accept_if_valid(self) -> None:
+        ok, message = check_cookies_file(self.edt_path.text())
+        self.lbl_result.setText(("✔ " if ok else "✖ ") + message)
+        if not ok:
+            QMessageBox.warning(
+                self,
+                "Cookies",
+                "Ese archivo no sirve como cookies.txt:\n\n" + message,
+            )
+            return
+        self._path = self.edt_path.text().strip()
+        self.accept()
+
+    def selected_path(self) -> str:
+        return self._path
 
 
 class LyricsDialog(QDialog):
@@ -246,10 +365,12 @@ class LyricsDialog(QDialog):
     def __init__(self, parent, song, time_provider=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Letra")
-        self.resize(600, 640)
+        self.resize(620, 680)
         self._time_provider = time_provider or (lambda: 0)
         self._synced: list = []
+        self._plain = ""
         self._last_index = -1
+        self._offset = 0.0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 12)
@@ -257,6 +378,8 @@ class LyricsDialog(QDialog):
 
         title = getattr(song, "title", "") or ""
         channel = getattr(song, "channel", "") or ""
+        self._song_title = title
+        self._song_channel = channel
 
         lbl_title = QLabel(title)
         lbl_title.setObjectName("nowTitle")
@@ -268,6 +391,38 @@ class LyricsDialog(QDialog):
         )
         self.lbl_status.setObjectName("muted")
         layout.addWidget(self.lbl_status)
+
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        self.btn_offset_minus = QPushButton("− 0.5 s")
+        self.btn_offset_minus.setToolTip("Adelantar la letra medio segundo")
+        self.btn_offset_minus.clicked.connect(lambda: self._shift_offset(-0.5))
+        tools.addWidget(self.btn_offset_minus)
+        self.btn_offset_plus = QPushButton("+ 0.5 s")
+        self.btn_offset_plus.setToolTip("Retrasar la letra medio segundo")
+        self.btn_offset_plus.clicked.connect(lambda: self._shift_offset(0.5))
+        tools.addWidget(self.btn_offset_plus)
+        self.btn_reset_offset = QPushButton("0 s")
+        self.btn_reset_offset.setToolTip("Quitar el desfase")
+        self.btn_reset_offset.clicked.connect(self._reset_offset)
+        tools.addWidget(self.btn_reset_offset)
+        tools.addStretch(1)
+        self.btn_copy = QPushButton("Copiar letra")
+        self.btn_copy.clicked.connect(self._copy_lyrics)
+        tools.addWidget(self.btn_copy)
+        layout.addLayout(tools)
+        self._sync_tool_state()
+
+        search_row = QHBoxLayout()
+        search_row.setSpacing(6)
+        self.edt_query = QLineEdit()
+        self.edt_query.setPlaceholderText("¿Otra letra? Escribe «artista - título» y pulsa Buscar")
+        self.edt_query.returnPressed.connect(self._manual_search)
+        search_row.addWidget(self.edt_query, 1)
+        self.btn_search = QPushButton("Buscar")
+        self.btn_search.clicked.connect(self._manual_search)
+        search_row.addWidget(self.btn_search)
+        layout.addLayout(search_row)
 
         self.list_synced = QListWidget()
         self.list_synced.setSelectionMode(QAbstractItemView.NoSelection)
@@ -289,9 +444,23 @@ class LyricsDialog(QDialog):
         self.timer.timeout.connect(self._sync_tick)
 
         self.lyrics_ready.connect(self._on_ready)
+        self._start_search(title, channel)
+
+    def _start_search(self, title: str, channel: str) -> None:
+        self.btn_search.setEnabled(False)
+        if self.btn_search.text() != "Buscando…":
+            self.btn_search.setText("Buscando…")
         threading.Thread(
             target=self._worker, args=(title, channel), daemon=True
         ).start()
+
+    def _manual_search(self) -> None:
+        query = self.edt_query.text().strip()
+        if not query:
+            self.lbl_status.setText("Escribe «artista - título» para buscar otra letra.")
+            return
+        self.lbl_status.setText(f"Buscando «{query}»…")
+        self._start_search(query, "")
 
     def _worker(self, title: str, channel: str) -> None:
         try:
@@ -309,12 +478,23 @@ class LyricsDialog(QDialog):
             pass
 
     def _on_ready(self, data, error: str) -> None:
+        self.btn_search.setEnabled(True)
+        self.btn_search.setText("Buscar")
         if error:
             self.lbl_status.setText("Letra no disponible")
-            self.txt.setPlainText("No se pudo obtener la letra:\n\n" + error)
+            self.txt.setPlainText(
+                "No se pudo obtener la letra:\n\n"
+                + error
+                + "\n\nPrueba a escribir «artista - título» arriba y pulsa Buscar."
+            )
+            self.txt.show()
+            self.list_synced.hide()
+            self._sync_tool_state()
             return
         synced = list(data.get("synced") or [])
         plain = str(data.get("plain") or "")
+        self._plain = plain
+        self._last_index = -1
         if synced:
             self._synced = synced
             self.list_synced.clear()
@@ -322,12 +502,50 @@ class LyricsDialog(QDialog):
                 self.list_synced.addItem(line)
             self.txt.hide()
             self.list_synced.show()
-            self.lbl_status.setText("Letra sincronizada — lrclib.net")
             self.timer.start()
             self._sync_tick()
         else:
-            self.lbl_status.setText("Letra proporcionada por lrclib.net")
+            self._synced = []
+            self.timer.stop()
             self.txt.setPlainText(plain)
+            self.txt.show()
+            self.list_synced.hide()
+        self._sync_tool_state()
+
+    def _sync_tool_state(self) -> None:
+        has_synced = bool(self._synced)
+        for btn in (self.btn_offset_minus, self.btn_offset_plus, self.btn_reset_offset):
+            btn.setEnabled(has_synced)
+        self.btn_offset_minus.setVisible(has_synced)
+        self.btn_offset_plus.setVisible(has_synced)
+        self.btn_reset_offset.setVisible(has_synced)
+        if has_synced:
+            offset_txt = f"{self._offset:+.1f} s".replace("+0.0", "0.0")
+            self.lbl_status.setText(
+                f"Letra sincronizada — lrclib.net · desfase {offset_txt}"
+            )
+        elif self._plain:
+            self.lbl_status.setText("Letra proporcionada por lrclib.net")
+
+    def _shift_offset(self, delta: float) -> None:
+        self._offset = round(self._offset + delta, 1)
+        self._last_index = -1
+        self._sync_tool_state()
+        self._sync_tick()
+
+    def _reset_offset(self) -> None:
+        self._offset = 0.0
+        self._last_index = -1
+        self._sync_tool_state()
+        self._sync_tick()
+
+    def _copy_lyrics(self) -> None:
+        text = self._plain or "\n".join(line for _t, line in self._synced if line)
+        if not text.strip():
+            self.lbl_status.setText("No hay letra para copiar.")
+            return
+        QApplication.clipboard().setText(text)
+        self.lbl_status.setText("Letra copiada al portapapeles.")
 
     def _sync_tick(self) -> None:
         if not self._synced:
@@ -338,7 +556,7 @@ class LyricsDialog(QDialog):
             ms = 0
         if ms <= 0:
             return
-        seconds = ms / 1000.0
+        seconds = ms / 1000.0 - self._offset
         idx = -1
         for i, (start, _line) in enumerate(self._synced):
             if start <= seconds + 0.15:

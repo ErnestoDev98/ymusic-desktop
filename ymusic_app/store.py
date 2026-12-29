@@ -74,6 +74,12 @@ def default_config() -> dict:
         "mp3_bitrate": "192",  # 128 | 192 | 320
         "cache_limit_mb": "500",  # 0 | 300 | 500 | 1000
         "cookies_autofallback": False,
+        "search_hide_downloaded": False,
+        "search_hide_favorites": False,
+        "filter_min_duration": 0,  # minutos (0 = sin filtro)
+        "filter_max_duration": 0,  # minutos (0 = sin filtro)
+        "auto_update_ytdlp": True,
+        "last_ytdlp_update": 0,  # marca de tiempo de la última actualización automática
     }
 
 
@@ -118,6 +124,18 @@ def load_config() -> dict:
     if cfg["cache_limit_mb"] not in ("0", "300", "500", "1000"):
         cfg["cache_limit_mb"] = "500"
     cfg["cookies_autofallback"] = bool(cfg.get("cookies_autofallback", False))
+    cfg["search_hide_downloaded"] = bool(cfg.get("search_hide_downloaded", False))
+    cfg["search_hide_favorites"] = bool(cfg.get("search_hide_favorites", False))
+    cfg["auto_update_ytdlp"] = bool(cfg.get("auto_update_ytdlp", True))
+    for key in ("filter_min_duration", "filter_max_duration"):
+        try:
+            cfg[key] = max(0, int(cfg.get(key, 0) or 0))
+        except (TypeError, ValueError):
+            cfg[key] = 0
+    try:
+        cfg["last_ytdlp_update"] = float(cfg.get("last_ytdlp_update", 0) or 0)
+    except (TypeError, ValueError):
+        cfg["last_ytdlp_update"] = 0.0
     cfg["start_with_windows"] = bool(cfg.get("start_with_windows", False))
     cfg["shuffle"] = bool(cfg.get("shuffle", False))
     cfg["close_to_tray"] = bool(cfg.get("close_to_tray", True))

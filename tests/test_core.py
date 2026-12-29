@@ -568,5 +568,196 @@ class P1Tests(unittest.TestCase):
         self.assertFalse(MainWindow._can_retry_stream(stub, ""))
 
 
+class P2Tests(unittest.TestCase):
+    def test_filter_songs_hidden_and_duration(self):
+        from ymusic_app.backend import filter_songs
+
+        songs = [
+            Song(id="a", title="A", duration=30),
+            Song(id="b", title="B", duration=180),
+            Song(id="c", title="C", duration=600),
+            Song(id="d", title="D", duration=0),
+        ]
+        # Sin filtros: todo pasa
+        self.assertEqual([s.id for s in filter_songs(songs)], ["a", "b", "c", "d"])
+        # Ocultar ids
+        self.assertEqual(
+            [s.id for s in filter_songs(songs, hidden_ids={"b", "z"})], ["a", "c", "d"]
+        )
+        # Duración mínima: descarta también las de duración desconocida
+        self.assertEqual([s.id for s in filter_songs(songs, min_duration=120)], ["b", "c"])
+        # Rango min-max en segundos
+        self.assertEqual(
+            [s.id for s in filter_songs(songs, min_duration=60, max_duration=300)], ["b"]
+        )
+        # Combinado con ocultar
+        self.assertEqual(
+            [s.id for s in filter_songs(songs, hidden_ids=["b"], min_duration=60)], ["c"]
+        )
+        self.assertEqual(filter_songs([]), [])
+
+    def test_config_filter_and_autoupdate_keys(self):
+        old = (store.APP_DIR, store.CONFIG_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            store.APP_DIR = tmp
+            store.CONFIG_PATH = os.path.join(tmp, "config.json")
+            try:
+                cfg = store.load_config()
+                self.assertFalse(cfg["search_hide_downloaded"])
+                self.assertFalse(cfg["search_hide_favorites"])
+                self.assertEqual(cfg["filter_min_duration"], 0)
+                self.assertEqual(cfg["filter_max_duration"], 0)
+                self.assertTrue(cfg["auto_update_ytdlp"])
+                self.assertEqual(cfg["last_ytdlp_update"], 0.0)
+                cfg["search_hide_downloaded"] = True
+                cfg["filter_min_duration"] = 2
+                cfg["filter_max_duration"] = 6
+                cfg["auto_update_ytdlp"] = False
+                cfg["last_ytdlp_update"] = 1700000000.0
+                store.save_config(cfg)
+                again = store.load_config()
+                self.assertTrue(again["search_hide_downloaded"])
+                self.assertEqual(again["filter_min_duration"], 2)
+                self.assertEqual(again["filter_max_duration"], 6)
+                self.assertFalse(again["auto_update_ytdlp"])
+                self.assertEqual(again["last_ytdlp_update"], 1700000000.0)
+                # Valores inválidos se normalizan
+                raw = dict(cfg, filter_min_duration="abc", filter_max_duration=-5,
+                           last_ytdlp_update="nope")
+                store.save_config(raw)
+                fixed = store.load_config()
+                self.assertEqual(fixed["filter_min_duration"], 0)
+                self.assertEqual(fixed["filter_max_duration"], 0)
+                self.assertEqual(fixed["last_ytdlp_update"], 0.0)
+            finally:
+                store.APP_DIR, store.CONFIG_PATH = old
+
+    def test_check_cookies_file(self):
+        from ymusic_app.backend import check_cookies_file
+
+        self.assertFalse(check_cookies_file("")[0])
+        self.assertFalse(check_cookies_file("C:/no/existe/cookies.txt")[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = os.path.join(tmp, "vacio.txt")
+            with open(bad, "w", encoding="utf-8") as fp:
+                fp.write("esto no es una cookie\n")
+            self.assertFalse(check_cookies_file(bad)[0])
+
+            other = os.path.join(tmp, "otro.txt")
+            with open(other, "w", encoding="utf-8") as fp:
+                fp.write("# Netscape HTTP Cookie File\n")
+                fp.write(".example.com\tTRUE\t/\tFALSE\t9999999999\tSID\tabc\n")
+            ok, msg = check_cookies_file(other)
+            self.assertFalse(ok)
+            self.assertIn("youtube", msg)
+
+            good = os.path.join(tmp, "cookies.txt")
+            with open(good, "w", encoding="utf-8") as fp:
+                fp.write("# Netscape HTTP Cookie File\n")
+                fp.write(".youtube.com\tTRUE\t/\tTRUE\t9999999999\tSID\tabc\n")
+                fp.write(".google.com\tTRUE\t/\tTRUE\t1\tOLD\txyz\n")
+                fp.write(".youtube.com\tTRUE\t/\tFALSE\t9999999999\tPREF\tdef\n")
+            ok, msg = check_cookies_file(good)
+            self.assertTrue(ok, msg)
+            self.assertIn("3 cookie(s)", msg)
+            self.assertIn("3 de YouTube", msg)
+            self.assertIn("1 caducadas", msg)
+
+            no_header = os.path.join(tmp, "sin_cabecera.txt")
+            with open(no_header, "w", encoding="utf-8") as fp:
+                fp.write(".youtube.com\tTRUE\t/\tTRUE\t9999999999\tSID\tabc\n")
+            ok, msg = check_cookies_file(no_header)
+            self.assertTrue(ok)
+            self.assertIn("cabecera", msg)
+
+    def test_needs_ytdlp_update(self):
+        from ymusic_app.backend import YTDLP_UPDATE_INTERVAL_DAYS, needs_ytdlp_update
+
+        now = 1_700_000_000.0
+        self.assertFalse(needs_ytdlp_update({"auto_update_ytdlp": False}, now))
+        self.assertTrue(needs_ytdlp_update({}, now))
+        self.assertTrue(needs_ytdlp_update({"auto_update_ytdlp": True, "last_ytdlp_update": 0}, now))
+        recent = now - 3600
+        self.assertFalse(
+            needs_ytdlp_update({"last_ytdlp_update": recent}, now)
+        )
+        old_ts = now - (YTDLP_UPDATE_INTERVAL_DAYS * 86400 + 1)
+        self.assertTrue(needs_ytdlp_update({"last_ytdlp_update": old_ts}, now))
+        self.assertFalse(needs_ytdlp_update({"last_ytdlp_update": "raro"}, now + 1) is False)
+
+    def test_sleep_timer_helpers(self):
+        from types import SimpleNamespace
+        from ymusic_app.ui import MainWindow, sleep_remaining
+
+        self.assertEqual(sleep_remaining(0), 0)
+        self.assertEqual(sleep_remaining(1000, now=900), 100)
+        self.assertEqual(sleep_remaining(900, now=1000), 0)
+
+        statuses = []
+        stub = SimpleNamespace(
+            _sleep_mode="off",
+            _sleep_deadline=0.0,
+            btn_timer=SimpleNamespace(setText=lambda *a: None, setToolTip=lambda *a: None),
+            _status=lambda msg: statuses.append(msg),
+            _clear_sleep_timer=lambda msg="": statuses.append(msg),
+            _stop_and_reset_player=lambda: statuses.append("reset"),
+            _notify=lambda *a: None,
+            _sleep_mode_after=None,
+        )
+        stub._update_sleep_tooltip = lambda remaining=None: None
+        MainWindow._set_sleep_timer(stub, "time", 60)
+        self.assertEqual(stub._sleep_mode, "time")
+        self.assertGreater(stub._sleep_deadline, time.time())
+        MainWindow._set_sleep_timer(stub, "track")
+        self.assertEqual(stub._sleep_mode, "track")
+        self.assertEqual(stub._sleep_deadline, 0.0)
+        MainWindow._set_sleep_timer(stub, "queue")
+        self.assertEqual(stub._sleep_mode, "queue")
+
+    def test_lyrics_offset_shift(self):
+        from types import SimpleNamespace
+        from ymusic_app.dialogs import LyricsDialog
+
+        calls = []
+        stub = SimpleNamespace(
+            _offset=0.0,
+            _last_index=4,
+            _sync_tool_state=lambda: calls.append("ui"),
+            _sync_tick=lambda: calls.append("tick"),
+        )
+        LyricsDialog._shift_offset(stub, 0.5)
+        self.assertEqual(stub._offset, 0.5)
+        self.assertEqual(stub._last_index, -1)
+        LyricsDialog._shift_offset(stub, -1.0)
+        self.assertEqual(stub._offset, -0.5)
+        LyricsDialog._reset_offset(stub)
+        self.assertEqual(stub._offset, 0.0)
+        self.assertEqual(calls, ["ui", "tick", "ui", "tick", "ui", "tick"])
+
+    def test_lyrics_copy_and_manual_search_state(self):
+        from types import SimpleNamespace
+        from ymusic_app.dialogs import LyricsDialog
+
+        statuses = []
+        copied = []
+        stub = SimpleNamespace(
+            _plain="Linea 1\nLinea 2",
+            _synced=[],
+            lbl_status=SimpleNamespace(setText=lambda t: statuses.append(t)),
+        )
+        from unittest import mock
+
+        with mock.patch("ymusic_app.dialogs.QApplication.clipboard") as clip:
+            clip.return_value.setText = lambda t: copied.append(t)
+            LyricsDialog._copy_lyrics(stub)
+        self.assertEqual(copied, ["Linea 1\nLinea 2"])
+        self.assertIn("portapapeles", statuses[-1])
+        # No hay letra: avisa
+        stub._plain = ""
+        statuses.clear()
+        LyricsDialog._copy_lyrics(stub)
+        self.assertIn("No hay letra", statuses[-1])
+
+
 if __name__ == "__main__":
     unittest.main()

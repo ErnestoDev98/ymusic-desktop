@@ -25,6 +25,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSlider,
+    QSpinBox,
     QStackedWidget,
     QSystemTrayIcon,
     QTableWidget,
@@ -57,15 +59,18 @@ from .backend import (
     download_audio,
     download_to_cache,
     fetch_playlist,
+    filter_songs,
     get_song_info,
+    needs_ytdlp_update,
     parse_youtube_playlist_url,
     parse_youtube_url,
     resolve_stream,
     search_youtube,
+    update_ytdlp,
     ytdlp_version,
 )
 from .dialogs import LyricsDialog, SettingsDialog
-from .models import Song
+from .models import Song, format_duration
 from .startup import set_startup_enabled
 from .store import (
     CACHE_DIR,
@@ -99,6 +104,18 @@ from .theme import build_app_icon, build_qss, build_state_icon, palette
 THUMB_W, THUMB_H = 48, 36
 
 
+def sleep_remaining(deadline: float, now: float | None = None) -> int:
+    """Segundos que quedan del temporizador de apagado (0 si ya venció)."""
+    try:
+        target = float(deadline or 0)
+    except (TypeError, ValueError):
+        return 0
+    if target <= 0:
+        return 0
+    current = time.time() if now is None else float(now)
+    return max(0, int(round(target - current)))
+
+
 class Bridge(QObject):
     search_done = Signal(object)
     search_error = Signal(str)
@@ -110,6 +127,7 @@ class Bridge(QObject):
     dl_failed = Signal(int, str)
     dl_cancelled = Signal(int)
     cache_saved = Signal(str, str, object)
+    ytdlp_updated = Signal(bool, str)
 
 
 @dataclass
@@ -185,6 +203,8 @@ class MainWindow(QMainWindow):
         self._dl_rows: dict[int, int] = {}
         self._dl_bars: dict[int, QProgressBar] = {}
         self._loading_search = False
+        self._sleep_mode = "off"  # off | time | track | queue
+        self._sleep_deadline = 0.0
 
         q_songs, q_index = load_queue()
         if q_songs:
@@ -214,6 +234,7 @@ class MainWindow(QMainWindow):
         self.bridge.dl_failed.connect(self._on_dl_failed)
         self.bridge.dl_cancelled.connect(self._on_dl_cancelled)
         self.bridge.cache_saved.connect(self._on_cache_saved)
+        self.bridge.ytdlp_updated.connect(self._on_ytdlp_updated)
 
         self._build_ui()
         self._refresh_playlists_ui()
@@ -233,6 +254,9 @@ class MainWindow(QMainWindow):
         self.timer.setInterval(400)
         self.timer.timeout.connect(self._on_tick)
         self.timer.start()
+
+        if self._persist:
+            QTimer.singleShot(3000, self._maybe_auto_update_ytdlp)
 
         if self._player_error:
             self.statusBar().showMessage(self._player_error)
@@ -375,6 +399,39 @@ class MainWindow(QMainWindow):
         self.btn_load_more.clicked.connect(self.on_load_more)
         head.addWidget(self.btn_load_more)
         lay.addLayout(head)
+
+        filters = QHBoxLayout()
+        filters.setSpacing(10)
+        self.chk_hide_downloaded = QCheckBox("Ocultar descargadas")
+        self.chk_hide_downloaded.setChecked(bool(self.cfg.get("search_hide_downloaded", False)))
+        self.chk_hide_downloaded.toggled.connect(self._on_filters_changed)
+        filters.addWidget(self.chk_hide_downloaded)
+        self.chk_hide_favorites = QCheckBox("Ocultar favoritas")
+        self.chk_hide_favorites.setChecked(bool(self.cfg.get("search_hide_favorites", False)))
+        self.chk_hide_favorites.toggled.connect(self._on_filters_changed)
+        filters.addWidget(self.chk_hide_favorites)
+        lbl_dur = QLabel("Duración:")
+        lbl_dur.setObjectName("muted")
+        filters.addWidget(lbl_dur)
+        self.spn_min_dur = QSpinBox()
+        self.spn_min_dur.setRange(0, 600)
+        self.spn_min_dur.setSuffix(" min")
+        self.spn_min_dur.setToolTip("Duración mínima en minutos (0 = sin filtro)")
+        self.spn_min_dur.setValue(int(self.cfg.get("filter_min_duration", 0) or 0))
+        self.spn_min_dur.valueChanged.connect(self._on_filters_changed)
+        filters.addWidget(self.spn_min_dur)
+        lbl_dash = QLabel("–")
+        lbl_dash.setObjectName("muted")
+        filters.addWidget(lbl_dash)
+        self.spn_max_dur = QSpinBox()
+        self.spn_max_dur.setRange(0, 600)
+        self.spn_max_dur.setSuffix(" min")
+        self.spn_max_dur.setToolTip("Duración máxima en minutos (0 = sin filtro)")
+        self.spn_max_dur.setValue(int(self.cfg.get("filter_max_duration", 0) or 0))
+        self.spn_max_dur.valueChanged.connect(self._on_filters_changed)
+        filters.addWidget(self.spn_max_dur)
+        filters.addStretch(1)
+        lay.addLayout(filters)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -686,6 +743,12 @@ class MainWindow(QMainWindow):
         self.btn_repeat.setToolTip("Repetir")
         self.btn_repeat.clicked.connect(self.on_cycle_repeat)
         controls.addWidget(self.btn_repeat)
+        controls.addSpacing(10)
+        self.btn_timer = QPushButton("⏱")
+        self.btn_timer.setObjectName("iconButton")
+        self.btn_timer.setToolTip("Temporizador de apagado")
+        self.btn_timer.clicked.connect(self.on_sleep_timer_menu)
+        controls.addWidget(self.btn_timer)
         controls.addStretch(1)
         center.addLayout(controls)
 
@@ -840,8 +903,43 @@ class MainWindow(QMainWindow):
                     existing.add(song.id)
         else:
             self._search_results = new_songs
+        visible = self._refresh_search_table()
+        mode = (self._last_search or {}).get("mode")
+        hidden = len(self._search_results) - len(visible)
+        hidden_txt = f" ({hidden} oculta(s) por los filtros)" if hidden else ""
+        if self._search_results:
+            if not visible:
+                self._status(
+                    f"{len(self._search_results)} resultado(s), pero todos ocultos por los filtros."
+                )
+            elif mode == "playlist":
+                self._status(f"Playlist cargada: {len(visible)} canción(es){hidden_txt}.")
+            else:
+                self._status(
+                    f"{len(visible)} resultado(s){hidden_txt}. Doble clic para reproducir."
+                )
+        else:
+            self._status("Sin resultados.")
+        self.btn_load_more.setEnabled(
+            bool(mode == "query" and new_songs and len(self._search_results) < 100)
+        )
+        self._request_thumbs(visible)
+
+    def _refresh_search_table(self) -> list[Song]:
+        """Vuelve a pintar los resultados aplicando los filtros activos."""
+        hidden_ids: set[str] = set()
+        if bool(self.cfg.get("search_hide_downloaded", False)):
+            hidden_ids.update(str(d.get("id")) for d in self.downloads if d.get("id"))
+        if bool(self.cfg.get("search_hide_favorites", False)):
+            hidden_ids.update(str(f.get("id")) for f in self.favorites if f.get("id"))
+        try:
+            min_s = int(self.cfg.get("filter_min_duration", 0) or 0) * 60
+            max_s = int(self.cfg.get("filter_max_duration", 0) or 0) * 60
+        except (TypeError, ValueError):
+            min_s = max_s = 0
+        visible = filter_songs(self._search_results, hidden_ids, min_s, max_s)
         self.table_search.setRowCount(0)
-        for row, song in enumerate(self._search_results):
+        for row, song in enumerate(visible):
             self.table_search.insertRow(row)
             title_item = QTableWidgetItem(song.title)
             title_item.setData(Qt.UserRole, song)
@@ -854,20 +952,24 @@ class MainWindow(QMainWindow):
             dur_item.setTextAlignment(Qt.AlignCenter)
             self.table_search.setItem(row, 2, dur_item)
         self._refresh_search_marks()
-        mode = (self._last_search or {}).get("mode")
-        if self._search_results:
-            if mode == "playlist":
-                self._status(f"Playlist cargada: {len(self._search_results)} canción(es).")
-            else:
-                self._status(
-                    f"{len(self._search_results)} resultado(s). Doble clic para reproducir."
-                )
-        else:
-            self._status("Sin resultados.")
-        self.btn_load_more.setEnabled(
-            bool(mode == "query" and new_songs and len(self._search_results) < 100)
+        return visible
+
+    def _on_filters_changed(self, *_args) -> None:
+        self.cfg["search_hide_downloaded"] = bool(self.chk_hide_downloaded.isChecked())
+        self.cfg["search_hide_favorites"] = bool(self.chk_hide_favorites.isChecked())
+        self.cfg["filter_min_duration"] = int(self.spn_min_dur.value())
+        self.cfg["filter_max_duration"] = int(self.spn_max_dur.value())
+        if self._persist:
+            save_config(self.cfg)
+        if not self._search_results:
+            return
+        visible = self._refresh_search_table()
+        hidden = len(self._search_results) - len(visible)
+        self._status(
+            f"Filtros aplicados: {len(visible)} de {len(self._search_results)} resultado(s) visibles."
         )
-        self._request_thumbs(new_songs)
+        if hidden and not visible:
+            self._status("Todos los resultados están ocultos por los filtros.")
 
     def _on_search_error(self, message: str) -> None:
         self._loading_search = False
@@ -1339,7 +1441,7 @@ class MainWindow(QMainWindow):
         self.downloads.pop(row)
         save_downloads(self.downloads)
         self._refresh_downloads_ui()
-        self._refresh_search_marks()
+        self._refresh_search_view()
         self._status("Canción quitada de la lista de descargas.")
 
     def enqueue_downloads(self, songs: list[Song]) -> None:
@@ -1504,7 +1606,7 @@ class MainWindow(QMainWindow):
             upsert_download(self.downloads, local.to_dict())
             save_downloads(self.downloads)
             self._refresh_downloads_ui()
-            self._refresh_search_marks()
+            self._refresh_search_view()
             self._status(f"Descargado: {task.song.title}")
         QTimer.singleShot(0, self._pump_downloads)
 
@@ -1814,12 +1916,22 @@ class MainWindow(QMainWindow):
             self.play_index(len(self.queue) - 1)
 
     def _on_track_finished(self) -> None:
+        if self._sleep_mode == "track":
+            self._stop_and_reset_player()
+            self._clear_sleep_timer("Temporizador: reproducción detenida al terminar la canción.")
+            self._notify("Temporizador", "Reproducción detenida al terminar la canción.")
+            return
         idx = self._next_index(auto=True)
         if idx >= 0:
             self.play_index(idx)
         else:
             self._set_play_icon(False)
             self._status("Fin de la cola de reproducción.")
+            if self._sleep_mode == "queue":
+                self._clear_sleep_timer("")
+                self._status("Temporizador: cola terminada. Cerrando YMusic Desktop…")
+                self._notify("Temporizador", "Cola terminada. Cerrando YMusic Desktop.")
+                QTimer.singleShot(1200, self.exit_app)
 
     def _on_seek_pressed(self) -> None:
         self._seeking = True
@@ -1835,6 +1947,14 @@ class MainWindow(QMainWindow):
             self.player.set_volume(int(value))
 
     def _on_tick(self) -> None:
+        if self._sleep_mode == "time" and self._sleep_deadline:
+            remaining = sleep_remaining(self._sleep_deadline)
+            if remaining <= 0:
+                self._stop_and_reset_player()
+                self._clear_sleep_timer("Temporizador: reproducción detenida.")
+                self._notify("Temporizador", "Reproducción detenida por el temporizador.")
+                return
+            self._update_sleep_tooltip(remaining)
         if self.player is None or self.current is None:
             return
         playing = self.player.is_playing()
@@ -1887,6 +2007,13 @@ class MainWindow(QMainWindow):
                 if path and os.path.isfile(path):
                     return Song.from_dict(data)
         return None
+
+    def _refresh_search_view(self) -> None:
+        """Repinta la búsqueda respetando los filtros (o solo las marcas si no hay nada)."""
+        if self._search_results:
+            self._refresh_search_table()
+        else:
+            self._refresh_search_marks()
 
     def _refresh_search_marks(self) -> None:
         for row in range(self.table_search.rowCount()):
@@ -1985,6 +2112,75 @@ class MainWindow(QMainWindow):
             return 0 if self.repeat == "all" else -1
         return nxt
 
+    # ------------------------------------------------------------- temporizador de apagado
+    def on_sleep_timer_menu(self) -> None:
+        menu = QMenu(self)
+        for minutes in (10, 15, 30, 45, 60, 120):
+            act = menu.addAction(f"Detener en {minutes} min")
+            act.triggered.connect(
+                lambda _checked=False, m=minutes: self._set_sleep_timer("time", m * 60)
+            )
+        menu.addSeparator()
+        menu.addAction("Al terminar la canción actual").triggered.connect(
+            lambda: self._set_sleep_timer("track")
+        )
+        menu.addAction("Al terminar la cola (cerrar la app)").triggered.connect(
+            lambda: self._set_sleep_timer("queue")
+        )
+        menu.addSeparator()
+        act_off = menu.addAction("Cancelar temporizador")
+        act_off.setEnabled(self._sleep_mode != "off")
+        act_off.triggered.connect(lambda: self._clear_sleep_timer("Temporizador cancelado."))
+        menu.exec(self.btn_timer.mapToGlobal(self.btn_timer.rect().bottomLeft()))
+
+    def _set_sleep_timer(self, mode: str, seconds: int = 0) -> None:
+        self._sleep_mode = mode
+        self._sleep_deadline = 0.0
+        if mode == "time":
+            self._sleep_deadline = time.time() + max(1, int(seconds))
+            text = f"se detendrá en {format_duration(seconds)}"
+        elif mode == "track":
+            text = "se detendrá al terminar la canción actual"
+        elif mode == "queue":
+            text = "se cerrará la app al terminar la cola"
+        else:
+            text = "desactivado"
+        self._update_sleep_tooltip()
+        self._status(f"Temporizador: {text}.")
+        log_event(f"sleep_timer: {mode} {int(seconds)}s")
+
+    def _clear_sleep_timer(self, message: str = "") -> None:
+        self._sleep_mode = "off"
+        self._sleep_deadline = 0.0
+        self._update_sleep_tooltip()
+        if message:
+            self._status(message)
+
+    def _update_sleep_tooltip(self, remaining: int | None = None) -> None:
+        if self._sleep_mode == "off":
+            self.btn_timer.setText("⏱")
+            self.btn_timer.setToolTip("Temporizador de apagado")
+            return
+        if self._sleep_mode == "time":
+            left = max(1, sleep_remaining(self._sleep_deadline) if remaining is None else remaining)
+            self.btn_timer.setText("⏱ " + format_duration(left))
+            self.btn_timer.setToolTip(f"Temporizador: se detiene en {format_duration(left)}")
+        elif self._sleep_mode == "track":
+            self.btn_timer.setText("⏱ canción")
+            self.btn_timer.setToolTip("Temporizador: se detiene al terminar la canción actual")
+        else:
+            self.btn_timer.setText("⏱ cola")
+            self.btn_timer.setToolTip("Temporizador: se cierra la app al terminar la cola")
+
+    def _notify(self, title: str, message: str) -> None:
+        if self.tray is not None:
+            try:
+                self.tray.showMessage(
+                    title, message, QSystemTrayIcon.MessageIcon.Information, 4000
+                )
+            except Exception:
+                pass
+
     # ------------------------------------------------------------- bandeja del sistema
     def _setup_tray(self) -> None:
         if not self._enable_tray or not self._persist:
@@ -2059,6 +2255,35 @@ class MainWindow(QMainWindow):
                 )
             except Exception:
                 pass
+
+    # ------------------------------------------------------------- autoactualización de yt-dlp
+    def _maybe_auto_update_ytdlp(self) -> None:
+        """Actualiza yt-dlp en segundo plano si toca (cada 7 días y si está activado)."""
+        if not self._persist or not needs_ytdlp_update(self.cfg):
+            return
+        log_event(f"auto_update_ytdlp: comprobando actualización (actual {ytdlp_version()})")
+        self._status("Comprobando actualización de yt-dlp…")
+
+        def worker() -> None:
+            try:
+                ok, message = update_ytdlp()
+            except Exception as exc:  # noqa: BLE001
+                ok, message = False, str(exc)
+            self.bridge.ytdlp_updated.emit(bool(ok), str(message))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ytdlp_updated(self, ok: bool, message: str) -> None:
+        self.cfg["last_ytdlp_update"] = time.time()
+        if self._persist:
+            save_config(self.cfg)
+        first_line = (message or "").splitlines()[0] if message else ""
+        log_event(f"auto_update_ytdlp: ok={ok} | {first_line}")
+        if ok:
+            self._status("yt-dlp actualizado; se aplicará al reiniciar.")
+            self._notify("yt-dlp actualizado", "Se usará la nueva versión al reiniciar YMusic Desktop.")
+        else:
+            self._status("No se pudo actualizar yt-dlp automáticamente.")
 
     def show_window(self) -> None:
         try:
@@ -2166,7 +2391,7 @@ class MainWindow(QMainWindow):
                 removed += 1
         save_favorites(self.favorites)
         self._refresh_favorites_ui()
-        self._refresh_search_marks()
+        self._refresh_search_view()
         parts = []
         if added:
             parts.append(f"{added} añadida(s) a favoritos")
@@ -2204,7 +2429,7 @@ class MainWindow(QMainWindow):
         removed = self.favorites.pop(row)
         save_favorites(self.favorites)
         self._refresh_favorites_ui()
-        self._refresh_search_marks()
+        self._refresh_search_view()
         self._status(f"Quitada de favoritos: {removed.get('title', 'canción')}")
 
     def on_play_history_selected(self) -> None:

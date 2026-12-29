@@ -1,6 +1,6 @@
 # YMusic Desktop — Lista de mejoras (backlog)
 
-Versión actual: **0.4.0** · Actualizado: 2026-12-28
+Versión actual: **0.5.0** · Actualizado: 2026-12-29
 
 Estados: `[ ]` pendiente · `[~]` en curso · `[x]` hecho
 Prioridad: **P1** (próxima tanda) · **P2** (media) · **P3** (cuando se pueda)
@@ -12,7 +12,7 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 
 - [x] **M01 · Soporte de URLs de playlist de YouTube** — pegar enlace con `list=…` y añadir toda la lista a la cola o a una playlist (hoy solo carga el video). P1 · Esfuerzo M
 - [x] **M02 · Paginación y orden de búsqueda** — botón «Cargar más resultados» (15 → 30 → …) y ordenar por duración o relevancia. P1 · Esfuerzo B-M
-- [ ] **M03 · Filtros de resultados** — ocultar ya descargadas / favoritas; filtrar por duración mínima/máxima. P2 · Esfuerzo B
+- [x] **M03 · Filtros de resultados** — ocultar ya descargadas / favoritas; filtrar por duración mínima/máxima. P2 · Esfuerzo B
 - [ ] **M04 · Historial de búsquedas** — últimas búsquedas y sugerencias al escribir en el buscador. P3 · Esfuerzo B
 
 ## B. Reproducción
@@ -22,8 +22,8 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 - [ ] **M07 · Mini-reproductor flotante** — ventana compacta siempre visible (título, controles, progreso) además de la bandeja. P2 · Esfuerzo M
 - [ ] **M08 · Panel multimedia de Windows 11 (SMTC)** — título, carátula y controles en el overlay del sistema; se mantienen los atajos globales actuales. P2 · Esfuerzo M
 - [ ] **M09 · Ecualizador** — presets de VLC (Normal, Rock, Pop, Voces, Graves) y ajuste manual. P2 · Esfuerzo M
-- [ ] **M10 · Temporizador de apagado** — detener tras X minutos, al terminar la canción o la cola. P2 · Esfuerzo B
-- [ ] **M11 · Ajuste fino de letra** — botones −/+ 0.5 s para desfasar la letra, copiar letra y búsqueda manual si lrclib no la encuentra. P2 · Esfuerzo B
+- [x] **M10 · Temporizador de apagado** — detener tras X minutos, al terminar la canción o la cola. P2 · Esfuerzo B
+- [x] **M11 · Ajuste fino de letra** — botones −/+ 0.5 s para desfasar la letra, copiar letra y búsqueda manual si lrclib no la encuentra. P2 · Esfuerzo B
 
 ## C. Biblioteca y organización
 
@@ -41,8 +41,8 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 ## E. Red, cookies y yt-dlp
 
 - [x] **M19 · Auto-fallback de cookies** — si YouTube pide anti-bot y hay cookies configuradas (navegador o archivo), reintentar automáticamente. P1 · Esfuerzo M
-- [ ] **M20 · Asistente de cookies** — guía paso a paso para exportar `cookies.txt` y comprobación del archivo. P2 · Esfuerzo B
-- [ ] **M21 · Autoactualización de yt-dlp** — comprobar al iniciar si pasaron X días y actualizar (con opción de desactivar). P2 · Esfuerzo B
+- [x] **M20 · Asistente de cookies** — guía paso a paso para exportar `cookies.txt` y comprobación del archivo. P2 · Esfuerzo B
+- [x] **M21 · Autoactualización de yt-dlp** — comprobar al iniciar si pasaron X días y actualizar (con opción de desactivar). P2 · Esfuerzo B
 - [ ] **M22 · Comprobar actualizaciones de la app** — botón «Buscar actualizaciones» contra GitHub Releases (requiere publicar el proyecto). P3 · Esfuerzo M
 
 ## F. Interfaz y atajos
@@ -65,7 +65,8 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 - 0.2.0: multi-cuenta no aplica aquí; MP3 con carátula/etiquetas, letras, bandeja, aleatorio/repetir, cola persistente, URL directa, marcas ✔, actualizar yt-dlp, log, atajos y teclas multimedia, reordenar arrastrando, calidad de streaming, cola de descargas con pausa/cancelar/reintentar, instalador e inicio con Windows.
 - 0.3.0: letras sincronizadas, Favoritos, Historial, copiar enlace/abrir en YouTube, exportar/importar playlists JSON y M3U, bitrate MP3, reintento automático de descargas, ffmpeg bajo demanda (app más ligera).
 - 0.4.0: URLs de playlist, paginación/orden de búsqueda, reintento automático de streaming, caché de reproducción y auto-fallback de cookies.
+- 0.5.0: filtros de resultados (ocultar descargadas/favoritas y rango de duración), temporizador de apagado (minutos / fin de canción / fin de cola), ajuste fino de letra (−/+0.5 s, copiar, búsqueda manual), asistente de cookies con comprobación de `cookies.txt` y autoactualización de yt-dlp cada 7 días.
 
 ## Próxima tanda sugerida
 
-M03 · M10 · M11 · M20 · M21
+M07 · M14 · M15 · M18 · M23
