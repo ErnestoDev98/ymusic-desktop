@@ -1,0 +1,572 @@
+"""Pruebas sin red de YMusic Desktop."""
+
+from __future__ import annotations
+
+import math
+import os
+import struct
+import tempfile
+import time
+import unittest
+import wave
+
+from ymusic_app import store
+from ymusic_app.backend import (
+    YtMusicError,
+    VlcPlayer,
+    _parse_lrc,
+    apply_cookies,
+    clean_track_title,
+    ensure_ffmpeg,
+    fetch_lyrics,
+    fetch_lyrics_data,
+    ffmpeg_location,
+    friendly_error,
+    parse_youtube_url,
+    ytdlp_version,
+)
+from ymusic_app.models import Song, format_duration
+
+
+class ModelTests(unittest.TestCase):
+    def test_format_duration(self):
+        self.assertEqual(format_duration(0), "—")
+        self.assertEqual(format_duration(None), "—")
+        self.assertEqual(format_duration(65), "1:05")
+        self.assertEqual(format_duration(291), "4:51")
+        self.assertEqual(format_duration(3661), "1:01:01")
+
+    def test_song_defaults_and_roundtrip(self):
+        song = Song(id="Cr8K88UcO0s", title="Tema", channel="Canal", duration=214)
+        self.assertEqual(song.url, "https://www.youtube.com/watch?v=Cr8K88UcO0s")
+        self.assertIn("Cr8K88UcO0s", song.thumbnail)
+        self.assertFalse(song.is_local)
+        again = Song.from_dict(song.to_dict())
+        self.assertEqual(again, song)
+        local = Song(id="x", title="Local", local_path="C:/music/a.m4a")
+        self.assertTrue(local.is_local)
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old = (
+            store.APP_DIR,
+            store.CONFIG_PATH,
+            store.PLAYLISTS_PATH,
+            store.DOWNLOADS_PATH,
+        )
+        store.APP_DIR = self._tmp.name
+        store.CONFIG_PATH = os.path.join(self._tmp.name, "config.json")
+        store.PLAYLISTS_PATH = os.path.join(self._tmp.name, "playlists.json")
+        store.DOWNLOADS_PATH = os.path.join(self._tmp.name, "downloads.json")
+
+    def tearDown(self):
+        (
+            store.APP_DIR,
+            store.CONFIG_PATH,
+            store.PLAYLISTS_PATH,
+            store.DOWNLOADS_PATH,
+        ) = self._old
+        self._tmp.cleanup()
+
+    def test_config_defaults_and_save(self):
+        cfg = store.load_config()
+        self.assertEqual(cfg["theme"], "dark")
+        self.assertEqual(cfg["volume"], 80)
+        self.assertEqual(cfg["cookies_mode"], "none")
+        cfg["theme"] = "light"
+        cfg["volume"] = 55
+        cfg["cookies_mode"] = "file"
+        cfg["cookies_file"] = "C:/tmp/cookies.txt"
+        store.save_config(cfg)
+        again = store.load_config()
+        self.assertEqual(again["theme"], "light")
+        self.assertEqual(again["volume"], 55)
+        self.assertEqual(again["cookies_mode"], "file")
+        self.assertEqual(again["cookies_file"], "C:/tmp/cookies.txt")
+
+    def test_playlists_crud_and_no_duplicates(self):
+        playlists: list[dict] = []
+        self.assertTrue(store.create_playlist(playlists, "Favoritas"))
+        self.assertFalse(store.create_playlist(playlists, "favoritas"))
+        song = {"id": "abc", "title": "Tema", "channel": "Canal", "duration": 10}
+        self.assertTrue(store.add_song_to_playlist(playlists, "Favoritas", song))
+        self.assertFalse(store.add_song_to_playlist(playlists, "Favoritas", song))
+        self.assertEqual(len(playlists[0]["songs"]), 1)
+        store.save_playlists(playlists)
+        loaded = store.load_playlists()
+        self.assertEqual(loaded[0]["name"], "Favoritas")
+        self.assertEqual(loaded[0]["songs"][0]["id"], "abc")
+        self.assertTrue(store.delete_playlist(loaded, "Favoritas"))
+        self.assertEqual(loaded, [])
+
+    def test_downloads_upsert(self):
+        downloads: list[dict] = []
+        self.assertTrue(store.upsert_download(downloads, {"id": "a", "title": "Uno"}))
+        self.assertFalse(store.upsert_download(downloads, {"id": "a", "title": "Uno", "local_path": "x"}))
+        self.assertEqual(len(downloads), 1)
+        self.assertEqual(downloads[0]["local_path"], "x")
+        store.save_downloads(downloads)
+        self.assertEqual(store.load_downloads()[0]["id"], "a")
+
+
+class BackendTests(unittest.TestCase):
+    def test_friendly_error_messages(self):
+        self.assertIn("anti-bot", friendly_error("ERROR: Sign in to confirm you're not a bot"))
+        self.assertIn("cookies", friendly_error("Could not copy Chrome cookie database"))
+        self.assertIn("cookies.txt", friendly_error("Failed to decrypt with DPAPI"))
+        self.assertIn("disponible", friendly_error("ERROR: Video unavailable"))
+        self.assertIn("privado", friendly_error("Private video"))
+        self.assertIn("Tiempo de espera", friendly_error("Read timed out"))
+        self.assertEqual(friendly_error("ERROR: algo raro"), "algo raro")
+
+    def test_apply_cookies(self):
+        opts = {}
+        apply_cookies(opts, {"cookies_mode": "none"})
+        self.assertEqual(opts, {})
+        opts = {}
+        apply_cookies(opts, {"cookies_mode": "edge"})
+        self.assertEqual(opts["cookiesfrombrowser"], ("edge",))
+        with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as fp:
+            cookies_path = fp.name
+            fp.write(b"# Netscape HTTP Cookie File\n")
+        try:
+            opts = {}
+            apply_cookies(opts, {"cookies_mode": "file", "cookies_file": cookies_path})
+            self.assertEqual(opts["cookiefile"], cookies_path)
+        finally:
+            os.remove(cookies_path)
+        opts = {}
+        apply_cookies(opts, {"cookies_mode": "file", "cookies_file": "no_existe.txt"})
+        self.assertNotIn("cookiefile", opts)
+
+
+class VlcTests(unittest.TestCase):
+    def test_vlc_plays_local_wav(self):
+        tmp = tempfile.mkdtemp()
+        wav_path = os.path.join(tmp, "tone.wav")
+        with wave.open(wav_path, "w") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            frames = b"".join(
+                struct.pack("<h", int(600 * math.sin(2 * math.pi * 440 * i / 22050)))
+                for i in range(22050)
+            )
+            w.writeframes(frames)
+        try:
+            player = VlcPlayer()
+        except YtMusicError as exc:
+            self.skipTest(f"VLC no disponible: {exc}")
+        try:
+            player.set_volume(0)
+            player.play_file(wav_path)
+            started = False
+            t0 = time.time()
+            while time.time() - t0 < 6:
+                time.sleep(0.2)
+                if player.is_playing() or player.get_length() > 0:
+                    started = True
+                    break
+            self.assertTrue(started, "VLC no inició la reproducción del WAV")
+        finally:
+            player.release()
+            try:
+                os.remove(wav_path)
+            except OSError:
+                pass
+
+
+class NewFeatureTests(unittest.TestCase):
+    def test_config_new_keys(self):
+        cfg = store.default_config()
+        self.assertIn("shuffle", cfg)
+        self.assertEqual(cfg["repeat"], "off")
+        self.assertTrue(cfg["close_to_tray"])
+        cfg2 = store.load_config()
+        self.assertIn(cfg2["repeat"], ("off", "all", "one"))
+
+    def test_queue_persistence(self):
+        old = (store.APP_DIR, store.CONFIG_PATH, store.PLAYLISTS_PATH,
+               store.DOWNLOADS_PATH, store.QUEUE_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            store.APP_DIR = tmp
+            store.CONFIG_PATH = os.path.join(tmp, "config.json")
+            store.PLAYLISTS_PATH = os.path.join(tmp, "playlists.json")
+            store.DOWNLOADS_PATH = os.path.join(tmp, "downloads.json")
+            store.QUEUE_PATH = os.path.join(tmp, "queue.json")
+            try:
+                songs = [{"id": "a", "title": "Uno"}, {"id": "b", "title": "Dos"}]
+                store.save_queue(songs, 1)
+                loaded, idx = store.load_queue()
+                self.assertEqual([x["id"] for x in loaded], ["a", "b"])
+                self.assertEqual(idx, 1)
+                store.save_queue(songs, 99)
+                self.assertEqual(store.load_queue()[1], 1)
+                store.save_queue([], 0)
+                self.assertEqual(store.load_queue(), ([], -1))
+            finally:
+                (store.APP_DIR, store.CONFIG_PATH, store.PLAYLISTS_PATH,
+                 store.DOWNLOADS_PATH, store.QUEUE_PATH) = old
+
+    def test_parse_youtube_url(self):
+        casos = [
+            ("https://www.youtube.com/watch?v=Cr8K88UcO0s", "Cr8K88UcO0s"),
+            ("https://youtu.be/Cr8K88UcO0s?t=10", "Cr8K88UcO0s"),
+            ("https://music.youtube.com/watch?v=Cr8K88UcO0s&list=RD1", "Cr8K88UcO0s"),
+            ("https://www.youtube.com/shorts/Cr8K88UcO0s", "Cr8K88UcO0s"),
+            ("https://www.youtube.com/watch?list=RD1&v=Cr8K88UcO0s", "Cr8K88UcO0s"),
+        ]
+        for url, vid in casos:
+            self.assertEqual(parse_youtube_url(url), f"https://www.youtube.com/watch?v={vid}")
+        self.assertEqual(parse_youtube_url("bad bunny"), "")
+        self.assertEqual(parse_youtube_url("https://example.com/watch?v=Cr8K88UcO0s"), "")
+
+    def test_ytdlp_version(self):
+        self.assertNotEqual(ytdlp_version(), "no instalado")
+
+    def test_shuffle_and_repeat_logic(self):
+        from types import SimpleNamespace
+        from ymusic_app.ui import MainWindow
+
+        def stub(repeat="off", shuffle=False, index=0, n=3):
+            return SimpleNamespace(
+                queue=[Song(id=str(i), title=f"T{i}") for i in range(n)],
+                queue_index=index,
+                repeat=repeat,
+                shuffle=shuffle,
+                _shuffle_used=set(),
+            )
+
+        # Normal: siguiente y fin de cola
+        st = stub()
+        self.assertEqual(MainWindow._next_index(st, auto=True), 1)
+        st.queue_index = 2
+        self.assertEqual(MainWindow._next_index(st, auto=True), -1)
+        # Repetir toda la cola: vuelve al inicio
+        st.repeat = "all"
+        self.assertEqual(MainWindow._next_index(st, auto=True), 0)
+        # Repetir una: al terminar repite la misma; manual pasa a la siguiente
+        st = stub(repeat="one", index=1)
+        self.assertEqual(MainWindow._next_index(st, auto=True), 1)
+        self.assertEqual(MainWindow._next_index(st, auto=False), 2)
+        # Aleatorio: nunca repite la actual y agota la cola
+        st = stub(shuffle=True, repeat="off", index=0)
+        seen = {0}
+        for _ in range(2):
+            nxt = MainWindow._next_index(st, auto=True)
+            self.assertNotEqual(nxt, st.queue_index)
+            self.assertNotIn(nxt, seen)
+            seen.add(nxt)
+            st.queue_index = nxt
+        self.assertEqual(MainWindow._next_index(st, auto=True), -1)
+        # Aleatorio + repetir todo: vuelve a elegir cuando se agota
+        st.repeat = "all"
+        self.assertIn(MainWindow._next_index(st, auto=True), (0, 1, 2))
+
+
+class LyricsAndMp3Tests(unittest.TestCase):
+    def test_clean_track_title(self):
+        self.assertEqual(
+            clean_track_title("Bad Bunny - Tití Me Pregunto (Official Video) | Un Verano Sin Ti"),
+            "Bad Bunny - Tití Me Pregunto",
+        )
+        self.assertEqual(clean_track_title("Tema [Official Audio]"), "Tema")
+        self.assertEqual(clean_track_title("Artista - Canción (Lyric Video)"), "Artista - Canción")
+
+    def test_fetch_lyrics_plain_and_synced(self):
+        from unittest import mock
+
+        class Resp:
+            def __init__(self, data):
+                self._data = data
+                self.status_code = 200
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._data
+
+        data = [
+            {"trackName": "Tema", "plainLyrics": "", "syncedLyrics": "[00:01.00] Hola\n[00:03.00] Mundo"},
+        ]
+        with mock.patch("ymusic_app.backend.requests.get", return_value=Resp(data)):
+            self.assertEqual(fetch_lyrics("Artista - Tema", "Artista"), "Hola\nMundo")
+
+        data = [{"trackName": "Tema", "plainLyrics": "Línea 1\nLínea 2", "syncedLyrics": None}]
+        with mock.patch("ymusic_app.backend.requests.get", return_value=Resp(data)):
+            self.assertEqual(fetch_lyrics("Tema", ""), "Línea 1\nLínea 2")
+
+        with mock.patch("ymusic_app.backend.requests.get", return_value=Resp([])):
+            with self.assertRaises(YtMusicError):
+                fetch_lyrics("Tema", "")
+
+    def test_ffmpeg_available(self):
+        self.assertTrue(ffmpeg_location(), "ffmpeg no disponible")
+
+    def test_download_format_default(self):
+        cfg = store.default_config()
+        self.assertIn(cfg["download_format"], ("mp3", "original"))
+        self.assertEqual(store.load_config()["download_format"], cfg["download_format"])
+
+
+class NewBatchTests(unittest.TestCase):
+    def test_stream_quality_formats(self):
+        from ymusic_app.backend import STREAM_FORMATS, stream_format_for
+
+        self.assertEqual(stream_format_for({}), STREAM_FORMATS["normal"])
+        self.assertIn("worstaudio", stream_format_for({"stream_quality": "low"}))
+        self.assertIn("abr>=160", stream_format_for({"stream_quality": "high"}))
+        self.assertEqual(stream_format_for({"stream_quality": "raro"}), STREAM_FORMATS["normal"])
+
+    def test_media_command_handler(self):
+        from types import SimpleNamespace
+        from ymusic_app.ui import MainWindow
+
+        calls = []
+        stub = SimpleNamespace(
+            player=None,
+            on_play_pause=lambda: calls.append("play"),
+            on_next_track=lambda: calls.append("next"),
+            on_prev_track=lambda: calls.append("prev"),
+        )
+        self.assertTrue(MainWindow._handle_media_command(stub, 14))
+        self.assertTrue(MainWindow._handle_media_command(stub, 11))
+        self.assertTrue(MainWindow._handle_media_command(stub, 12))
+        self.assertTrue(MainWindow._handle_media_command(stub, 46))
+        self.assertTrue(MainWindow._handle_media_command(stub, 47))
+        self.assertFalse(MainWindow._handle_media_command(stub, 99))
+        self.assertEqual(calls, ["play", "next", "prev"])
+
+    def test_download_task_events(self):
+        from ymusic_app.ui import DownloadTask
+
+        task = DownloadTask(task_id=1, song=Song(id="a", title="A"))
+        self.assertTrue(task.pause_event.is_set())
+        self.assertFalse(task.cancel_event.is_set())
+        task.pause_event.clear()
+        task.cancel_event.set()
+        self.assertFalse(task.pause_event.is_set())
+        self.assertTrue(task.cancel_event.is_set())
+
+    def test_startup_registry_toggle(self):
+        from ymusic_app import startup
+
+        if os.name != "nt":
+            self.skipTest("solo Windows")
+        before = startup.is_startup_enabled()
+        try:
+            self.assertTrue(startup.set_startup_enabled(True))
+            self.assertTrue(startup.is_startup_enabled())
+            self.assertIn("--minimized", startup.startup_command())
+            self.assertTrue(startup.set_startup_enabled(False))
+            self.assertFalse(startup.is_startup_enabled())
+        finally:
+            startup.set_startup_enabled(before)
+
+
+class NewBatch2Tests(unittest.TestCase):
+    def test_parse_lrc(self):
+        lines = _parse_lrc("[00:01.50] Primera\n[00:03.00][00:05.00] Repetida\n[01:00.25] Final")
+        self.assertEqual(lines[0], (1.5, "Primera"))
+        self.assertEqual(lines[1], (3.0, "Repetida"))
+        self.assertEqual(lines[2], (5.0, "Repetida"))
+        self.assertEqual(lines[3], (60.25, "Final"))
+
+    def test_fetch_lyrics_data_synced(self):
+        from unittest import mock
+
+        class Resp:
+            status_code = 200
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return [
+                    {
+                        "plainLyrics": None,
+                        "syncedLyrics": "[00:00.00] Uno\n[00:02.50] Dos",
+                    }
+                ]
+
+        with mock.patch("ymusic_app.backend.requests.get", return_value=Resp()):
+            data = fetch_lyrics_data("Artista - Tema", "Artista")
+        self.assertEqual(len(data["synced"]), 2)
+        self.assertEqual(data["synced"][1], (2.5, "Dos"))
+        self.assertIn("Uno", data["plain"])
+
+    def test_history_and_favorites_store(self):
+        old = (store.APP_DIR, store.CONFIG_PATH, store.PLAYLISTS_PATH,
+               store.DOWNLOADS_PATH, store.QUEUE_PATH, store.HISTORY_PATH,
+               store.FAVORITES_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            store.APP_DIR = tmp
+            store.CONFIG_PATH = os.path.join(tmp, "config.json")
+            store.PLAYLISTS_PATH = os.path.join(tmp, "playlists.json")
+            store.DOWNLOADS_PATH = os.path.join(tmp, "downloads.json")
+            store.QUEUE_PATH = os.path.join(tmp, "queue.json")
+            store.HISTORY_PATH = os.path.join(tmp, "history.json")
+            store.FAVORITES_PATH = os.path.join(tmp, "favorites.json")
+            try:
+                history = []
+                store.add_history(history, {"id": "a", "title": "A", "local_path": "x"})
+                store.add_history(history, {"id": "b", "title": "B"})
+                store.add_history(history, {"id": "a", "title": "A"})
+                self.assertEqual([h["id"] for h in history], ["a", "b"])
+                self.assertNotIn("local_path", history[0])
+                store.save_history(history)
+                self.assertEqual(len(store.load_history()), 2)
+
+                favs = []
+                self.assertTrue(store.toggle_favorite(favs, {"id": "x", "title": "X"}))
+                self.assertFalse(store.toggle_favorite(favs, {"id": "x", "title": "X"}))
+                self.assertTrue(store.toggle_favorite(favs, {"id": "y", "title": "Y"}))
+                store.save_favorites(favs)
+                self.assertEqual(store.load_favorites()[0]["id"], "y")
+            finally:
+                (store.APP_DIR, store.CONFIG_PATH, store.PLAYLISTS_PATH,
+                 store.DOWNLOADS_PATH, store.QUEUE_PATH, store.HISTORY_PATH,
+                 store.FAVORITES_PATH) = old
+
+    def test_mp3_bitrate_config(self):
+        cfg = store.default_config()
+        self.assertEqual(cfg["mp3_bitrate"], "192")
+        self.assertIn(store.load_config()["mp3_bitrate"], ("128", "192", "320"))
+
+    def test_ensure_ffmpeg_uses_existing(self):
+        existing = ffmpeg_location()
+        if not existing:
+            self.skipTest("ffmpeg no disponible en este entorno")
+        self.assertEqual(ensure_ffmpeg(), existing)
+
+
+class P1Tests(unittest.TestCase):
+    def test_parse_playlist_url(self):
+        from ymusic_app.backend import parse_youtube_playlist_url
+
+        url = "https://www.youtube.com/playlist?list=PL1234567890abcdef"
+        self.assertEqual(parse_youtube_playlist_url(url), url)
+        self.assertIn(
+            "list=RD1234567890abc",
+            parse_youtube_playlist_url("https://www.youtube.com/watch?v=Cr8K88UcO0s&list=RD1234567890abc"),
+        )
+        self.assertEqual(parse_youtube_playlist_url("https://www.youtube.com/watch?v=Cr8K88UcO0s"), "")
+        self.assertEqual(parse_youtube_playlist_url("bad bunny"), "")
+
+    def test_sort_songs(self):
+        from ymusic_app.backend import sort_songs
+
+        songs = [
+            Song(id="a", title="A", duration=200),
+            Song(id="b", title="B", duration=0),
+            Song(id="c", title="C", duration=50),
+        ]
+        self.assertEqual([s.id for s in sort_songs(songs, "duration")], ["c", "a", "b"])
+        self.assertEqual([s.id for s in sort_songs(songs, "duration_desc")], ["a", "c", "b"])
+        self.assertEqual([s.id for s in sort_songs(songs, "relevance")], ["a", "b", "c"])
+
+    def test_cookie_configs_and_antibot(self):
+        from unittest import mock
+        from ymusic_app import backend
+
+        with mock.patch.object(
+            backend, "_browser_has_profile", side_effect=lambda b: b in ("edge", "chrome")
+        ):
+            cfgs = backend._cookie_configs(
+                {"cookies_mode": "none", "cookies_autofallback": True}
+            )
+        self.assertEqual([c.get("cookies_mode", "none") for c in cfgs], ["none", "edge", "chrome"])
+        self.assertEqual(
+            len(backend._cookie_configs({"cookies_mode": "none", "cookies_autofallback": False})),
+            1,
+        )
+        self.assertEqual(
+            len(backend._cookie_configs({"cookies_mode": "file", "cookies_autofallback": True})),
+            1,
+        )
+        self.assertTrue(backend._is_antibot_error(Exception("Sign in to confirm you're not a bot")))
+        self.assertFalse(backend._is_antibot_error(Exception("Video unavailable")))
+
+    def test_resolve_stream_cookie_fallback(self):
+        from unittest import mock
+        from ymusic_app import backend
+
+        calls = []
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                calls.append(self.opts.get("cookiesfrombrowser"))
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                if len(calls) == 1:
+                    raise Exception("Sign in to confirm you're not a bot")
+                return {"url": "https://example/video", "http_headers": {}}
+
+        song = Song(id="Cr8K88UcO0s", title="T")
+        with mock.patch.object(backend, "_browser_has_profile", return_value=True), mock.patch.object(
+            backend.yt_dlp, "YoutubeDL", FakeYDL
+        ):
+            url, headers = backend.resolve_stream(
+                song, {"cookies_mode": "none", "cookies_autofallback": True}
+            )
+        self.assertEqual(url, "https://example/video")
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(calls[0])
+        self.assertEqual(calls[1], ("edge",))
+
+    def test_cache_index_and_prune(self):
+        old = (store.APP_DIR, store.CACHE_INDEX_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            store.CACHE_INDEX_PATH = os.path.join(tmp, "cache.json")
+            try:
+                f1 = os.path.join(tmp, "a.m4a")
+                f2 = os.path.join(tmp, "b.m4a")
+                with open(f1, "wb") as fp:
+                    fp.write(b"x" * 100)
+                with open(f2, "wb") as fp:
+                    fp.write(b"y" * 100)
+                entries = []
+                store.upsert_cache_entry(entries, {"id": "a", "file": f1, "size": 100, "ts": 1})
+                store.upsert_cache_entry(entries, {"id": "b", "file": f2, "size": 100, "ts": 2})
+                store.save_cache_index(entries)
+                loaded = store.load_cache_index()
+                self.assertEqual(len(loaded), 2)
+                kept = store.prune_cache_index(loaded, 0)
+                self.assertEqual(kept, [])
+                self.assertFalse(os.path.isfile(f1) or os.path.isfile(f2))
+            finally:
+                store.APP_DIR, store.CACHE_INDEX_PATH = old
+
+    def test_new_config_defaults(self):
+        cfg = store.default_config()
+        self.assertEqual(cfg["cache_limit_mb"], "500")
+        self.assertFalse(cfg["cookies_autofallback"])
+
+    def test_can_retry_stream(self):
+        from types import SimpleNamespace
+        from ymusic_app.ui import MainWindow
+
+        stub = SimpleNamespace(
+            _stream_attempts=0, current=Song(id="x", title="X"), player=object()
+        )
+        self.assertTrue(MainWindow._can_retry_stream(stub, "Tiempo de espera agotado"))
+        self.assertFalse(MainWindow._can_retry_stream(stub, "YouTube pide verificación anti-bot"))
+        stub._stream_attempts = 1
+        self.assertFalse(MainWindow._can_retry_stream(stub, ""))
+        stub._stream_attempts = 0
+        stub.current = Song(id="x", title="X", local_path="a.wav")
+        self.assertFalse(MainWindow._can_retry_stream(stub, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

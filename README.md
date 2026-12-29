@@ -1,0 +1,82 @@
+# YMusic Desktop 0.4.0
+
+Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con interfaz moderna en **PySide6 (Qt 6)**, extracción de audio con **yt-dlp**, reproducción con **VLC** y descargas en MP3.
+
+![Captura de YMusic Desktop](docs/screenshot.png)
+
+## Funciones
+
+- **Búsqueda en YouTube** sin navegador (título, canal, duración y miniaturas), con **orden** por relevancia o duración y **paginación** («Cargar más resultados»).
+- **URL directa de video o de playlist de YouTube** (`watch?v=…`, `youtu.be/…`, Shorts, `playlist?list=…`): una playlist se carga completa (hasta 50 canciones) en los resultados.
+- **Streaming solo audio** con VLC, **calidad seleccionable** (Ahorro / Normal / Alta) y **reintento automático** si el audio falla al abrir (vuelve a resolver el enlace una vez).
+- **Caché de reproducción**: guarda temporalmente el audio de lo que escuchas (0/300/500/1000 MB, por defecto 500) en `%APPDATA%\YMusicDesktop\cache`; si una canción está en caché suena desde disco sin gastar datos. Se puede desactivar en Ajustes.
+- **Cola de reproducción** con auto-avance, **aleatorio**, **repetir** (toda / una) y **reordenar arrastrando**; se guarda y se restaura al abrir.
+- **Atajos de teclado**: `Espacio` play/pausa, `Ctrl+F` buscar, `Ctrl+←/→` anterior/siguiente; **teclas multimedia** globales (⏯ ⏭ ⏮).
+- **Playlists** locales: crear, renombrar, eliminar, añadir canciones (sin duplicados), reordenar arrastrando y **exportar/importar** en **JSON** o **M3U**.
+- **Favoritos e Historial**: marca con **★** y consulta las últimas 100 reproducidas; **Copiar enlace / Abrir en YouTube** desde el menú contextual.
+- **Descargas**:
+  - **MP3 con carátula y etiquetas**, bitrate 128/192/320 kbps, o **original m4a/webm**.
+  - **Cola de descargas** con progreso individual: pausar/reanudar, cancelar, reintentar, limpiar finalizadas y **reintento automático** (hasta 3 intentos).
+  - Canciones descargadas marcadas con **✔** y reproducción automática desde el archivo local.
+  - **ffmpeg bajo demanda**: se instala solo la primera vez que descargues un MP3 (requiere Python/pip); no va incrustado en la app.
+- **Letra de la canción actual** (lrclib.net): sincronizada con la línea resaltada si hay tiempos; texto plano si no.
+- **Mini-reproductor en la bandeja del sistema** e **inicio con Windows** minimizado (Ajustes).
+- **Ajustes**: cookies de YouTube con **auto-fallback** (si YouTube pide anti-bot, reintenta con cookies de Edge/Chrome/Firefox), formato/bitrate/carpeta de descargas, caché, calidad de streaming, tema, bandeja, inicio con Windows, **Actualizar yt-dlp**, **Abrir registro** y carpeta de datos.
+
+## Requisitos
+
+- Windows con Python 3.10+ (probado con 3.15) para ejecutar desde código y para instalar ffmpeg/actualizar yt-dlp bajo demanda.
+- **VLC 64 bits instalado** para reproducir audio: `C:\Program Files\VideoLAN\VLC`.
+- Dependencias Python (`python -m pip install -r requirements.txt`): `PySide6`, `yt-dlp`, `python-vlc`, `requests`, `imageio-ffmpeg` (desarrollo/tests), `mutagen`.
+- **Inno Setup 7** solo para compilar el instalador (`build_installer.bat`).
+
+## Cómo ejecutar
+
+- **Instalada**: acceso directo del Escritorio o Menú Inicio.
+- **Compilación**: `dist\YMusicDesktop\YMusicDesktop.exe`.
+- **Python**: `python run.py`.
+- **Oculta en bandeja**: `YMusicDesktop.exe --minimized`.
+
+## Uso
+
+1. Busca por texto o pega una URL de video/playlist; ordena con el desplegable y usa **Cargar más** para ampliar resultados.
+2. Selecciona y pulsa **Reproducir** o doble clic (si está descargada o en caché, suena desde disco).
+3. **Añadir a la cola**, **Añadir a playlist**, **★ Favorito**, **Descargar** (Ctrl/Shift para varias). Clic derecho: copiar enlace, abrir en YouTube, añadir a playlist.
+4. Barra inferior: ⏮ ▶/⏸ ⏭ 🔀 🔁/🔂, progreso y volumen.
+5. **Letra** muestra la letra sincronizada si está disponible.
+6. Pestañas **Descargas** (cola + biblioteca offline), **Favoritos** e **Historial**.
+7. **Playlists → Exportar…/Importar…** (JSON o M3U).
+8. Cerrar la ventana la oculta en la bandeja; salir de verdad desde el menú del icono.
+
+Descargas por defecto en `C:\Users\<usuario>\Music\YMusicDesktop`.
+
+## Cookies y anti-bot
+
+En **Ajustes → Cookies de YouTube** puedes elegir cookies de Edge/Chrome/Firefox o un `cookies.txt`, y activar **«Si YouTube pide anti-bot, reintentar con cookies de Edge/Chrome/Firefox»** (desactivado por defecto). Lo primero sigue siendo desactivar la VPN. Si YouTube cambia, usa **Actualizar yt-dlp** en Ajustes.
+
+## Datos y diagnóstico
+
+En `%APPDATA%\YMusicDesktop\`: `config.json`, `playlists.json`, `downloads.json`, `queue.json`, `favorites.json`, `history.json`, `cache.json`, `cache\`, `ymusic.log`, `pylibs\` (yt-dlp actualizado), `ffmpeg\` (ffmpeg bajo demanda).
+
+## Pruebas
+
+```bat
+python -m unittest discover -s tests -v
+```
+
+33 pruebas sin red: modelos, configuración, cola persistente, playlists, descargas, URL de video y playlist, orden/paginación, aleatorio/repetir, letras (texto y sincronizadas), ffmpeg, calidad de streaming, bitrate MP3, caché, fallback de cookies, reintento de streaming, teclas multimedia, descargas, inicio con Windows, historial y favoritos, errores de yt-dlp y reproducción real de un WAV con VLC.
+
+Validado en vivo: búsqueda y paginación/orden real, playlist real, descarga a caché, streaming con VLC, MP3 con carátula, pausar/cancelar/reintentar descargas, ffmpeg bajo demanda, letras sincronizadas, favoritos/historial, exportar/importar JSON/M3U e instalador.
+
+## Compilar
+
+- **App**: `build_exe.bat` → `dist\YMusicDesktop\YMusicDesktop.exe` (~192 MB, sin ffmpeg incrustado).
+- **Instalador**: `build_installer.bat` → `installer_output\YMusicDesktop-Setup-0.4.0.exe`.
+
+## Limitaciones conocidas
+
+- Necesita **VLC instalado** para reproducir.
+- La primera descarga MP3 instala ffmpeg (requiere Python/pip; si no, formato original).
+- La letra depende de lrclib.net.
+- La paginación de búsqueda se basa en `ytsearch` de yt-dlp: al pedir páginas muy profundas pueden aparecer duplicados que se filtran automáticamente.
+- Depende de `yt-dlp`; usa **Actualizar yt-dlp** si YouTube cambia.

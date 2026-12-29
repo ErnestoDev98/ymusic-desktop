@@ -1,0 +1,23 @@
+# Compilaciones y artefactos
+build/
+dist/
+installer_output/
+*.spec.bak
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Entornos y editores
+.idea/
+.vscode/
+*.log
+
+# Sistema
+Thumbs.db
+desktop.ini

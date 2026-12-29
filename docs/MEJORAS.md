@@ -1,0 +1,71 @@
+# YMusic Desktop — Lista de mejoras (backlog)
+
+Versión actual: **0.4.0** · Actualizado: 2026-12-28
+
+Estados: `[ ]` pendiente · `[~]` en curso · `[x]` hecho
+Prioridad: **P1** (próxima tanda) · **P2** (media) · **P3** (cuando se pueda)
+Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día o más)
+
+---
+
+## A. Búsqueda y descubrimiento
+
+- [x] **M01 · Soporte de URLs de playlist de YouTube** — pegar enlace con `list=…` y añadir toda la lista a la cola o a una playlist (hoy solo carga el video). P1 · Esfuerzo M
+- [x] **M02 · Paginación y orden de búsqueda** — botón «Cargar más resultados» (15 → 30 → …) y ordenar por duración o relevancia. P1 · Esfuerzo B-M
+- [ ] **M03 · Filtros de resultados** — ocultar ya descargadas / favoritas; filtrar por duración mínima/máxima. P2 · Esfuerzo B
+- [ ] **M04 · Historial de búsquedas** — últimas búsquedas y sugerencias al escribir en el buscador. P3 · Esfuerzo B
+
+## B. Reproducción
+
+- [x] **M05 · Reintento automático de streaming** — si VLC falla al abrir el audio (enlace caducado, fallo de red), resolver de nuevo la URL y reintentar una vez. P1 · Esfuerzo B
+- [x] **M06 · Caché temporal de reproducción** — guardar las últimas canciones escuchadas (límite configurable, p. ej. 500 MB) y reproducirlas desde disco si vuelven a sonar. Ahorra datos con conexión inestable. P1 · Esfuerzo M
+- [ ] **M07 · Mini-reproductor flotante** — ventana compacta siempre visible (título, controles, progreso) además de la bandeja. P2 · Esfuerzo M
+- [ ] **M08 · Panel multimedia de Windows 11 (SMTC)** — título, carátula y controles en el overlay del sistema; se mantienen los atajos globales actuales. P2 · Esfuerzo M
+- [ ] **M09 · Ecualizador** — presets de VLC (Normal, Rock, Pop, Voces, Graves) y ajuste manual. P2 · Esfuerzo M
+- [ ] **M10 · Temporizador de apagado** — detener tras X minutos, al terminar la canción o la cola. P2 · Esfuerzo B
+- [ ] **M11 · Ajuste fino de letra** — botones −/+ 0.5 s para desfasar la letra, copiar letra y búsqueda manual si lrclib no la encuentra. P2 · Esfuerzo B
+
+## C. Biblioteca y organización
+
+- [ ] **M12 · Importar música local** — añadir archivos/carpetas propias a una biblioteca local mezclada con las descargas. P2 · Esfuerzo M
+- [ ] **M13 · Multi-selección y arrastrar a playlist** — selección múltiple en Favoritos/Historial/Playlists y arrastrar canciones desde los resultados a una playlist. P2 · Esfuerzo B-M
+- [ ] **M14 · Resaltar la canción actual** en cola, playlists y favoritos; mostrar duración total de cola/playlist. P2 · Esfuerzo B
+- [ ] **M15 · Backup y restauración** — exportar/importar Favoritos e Historial y copia completa de tus datos (playlists, favoritos, historial, ajustes) en un ZIP. P2 · Esfuerzo B
+
+## D. Descargas
+
+- [ ] **M16 · Descargas concurrentes configurables** — 1 a 3 descargas a la vez (ajuste). P2 · Esfuerzo M
+- [ ] **M17 · Reanudar descargas canceladas** — conservar `.part` y continuar en lugar de borrarlo, con opción de descartar. P2 · Esfuerzo M
+- [ ] **M18 · Aviso al terminar toda la cola de descargas** — notificación de bandeja con el resumen. P3 · Esfuerzo B
+
+## E. Red, cookies y yt-dlp
+
+- [x] **M19 · Auto-fallback de cookies** — si YouTube pide anti-bot y hay cookies configuradas (navegador o archivo), reintentar automáticamente. P1 · Esfuerzo M
+- [ ] **M20 · Asistente de cookies** — guía paso a paso para exportar `cookies.txt` y comprobación del archivo. P2 · Esfuerzo B
+- [ ] **M21 · Autoactualización de yt-dlp** — comprobar al iniciar si pasaron X días y actualizar (con opción de desactivar). P2 · Esfuerzo B
+- [ ] **M22 · Comprobar actualizaciones de la app** — botón «Buscar actualizaciones» contra GitHub Releases (requiere publicar el proyecto). P3 · Esfuerzo M
+
+## F. Interfaz y atajos
+
+- [ ] **M23 · Atajos extra** — volumen con `Ctrl+↑/↓` y play/pausa global con `Ctrl+Shift+Space`. P3 · Esfuerzo B
+- [ ] **M24 · Personalización de interfaz** — tamaño de fuente ajustable y color de acento configurable. P3 · Esfuerzo B-M
+
+## G. Distribución y calidad
+
+- [ ] **M25 · Publicar el proyecto en GitHub** — repositorio con historial y releases del instalador (habilita M22 y el respaldo). P2 · Esfuerzo B
+- [ ] **M26 · Firmar el instalador y el ejecutable** — reducir avisos de SmartScreen/antivirus (requiere certificado de firma de código, de pago). P3 · Esfuerzo B (coste económico)
+- [ ] **M27 · Reducir aún más el tamaño** — revisar módulos/plugins de Qt no usados o probar Nuitka. P3 · Esfuerzo A
+- [ ] **M28 · Pruebas de interfaz automatizadas** — añadir pruebas con `pytest-qt` para búsqueda, cola, playlists, descargas y letras. P3 · Esfuerzo M
+
+---
+
+## Ya implementado (referencia)
+
+- 0.1.0: búsqueda, streaming VLC, cola, playlists, descargas m4a, temas.
+- 0.2.0: multi-cuenta no aplica aquí; MP3 con carátula/etiquetas, letras, bandeja, aleatorio/repetir, cola persistente, URL directa, marcas ✔, actualizar yt-dlp, log, atajos y teclas multimedia, reordenar arrastrando, calidad de streaming, cola de descargas con pausa/cancelar/reintentar, instalador e inicio con Windows.
+- 0.3.0: letras sincronizadas, Favoritos, Historial, copiar enlace/abrir en YouTube, exportar/importar playlists JSON y M3U, bitrate MP3, reintento automático de descargas, ffmpeg bajo demanda (app más ligera).
+- 0.4.0: URLs de playlist, paginación/orden de búsqueda, reintento automático de streaming, caché de reproducción y auto-fallback de cookies.
+
+## Próxima tanda sugerida
+
+M03 · M10 · M11 · M20 · M21
