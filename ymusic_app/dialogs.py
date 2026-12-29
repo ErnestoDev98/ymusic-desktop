@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -27,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from .backend import check_cookies_file, fetch_lyrics_data, update_ytdlp, ytdlp_version
-from .store import APP_DIR, LOG_PATH, log_event
+from .store import APP_DIR, LOG_PATH, export_backup, log_event, restore_backup
 
 COOKIE_MODES = [
     ("Sin cookies (puede fallar si YouTube pide verificación)", "none"),
@@ -175,6 +176,20 @@ class SettingsDialog(QDialog):
         data_row.addStretch(1)
         layout.addLayout(data_row)
 
+        backup_row = QHBoxLayout()
+        btn_export = QPushButton("Exportar copia (ZIP)…")
+        btn_export.setToolTip(
+            "Guarda ajustes, playlists, favoritos, historial y cola en un solo archivo"
+        )
+        btn_export.clicked.connect(self._export_backup)
+        backup_row.addWidget(btn_export)
+        btn_restore = QPushButton("Restaurar copia (ZIP)…")
+        btn_restore.setToolTip("Reemplaza tus datos actuales con los de una copia")
+        btn_restore.clicked.connect(self._restore_backup)
+        backup_row.addWidget(btn_restore)
+        backup_row.addStretch(1)
+        layout.addLayout(backup_row)
+
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("Guardar")
         buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
@@ -234,6 +249,62 @@ class SettingsDialog(QDialog):
             QMessageBox.information(self, "yt-dlp", message)
         else:
             QMessageBox.warning(self, "yt-dlp", message)
+
+    def _export_backup(self) -> None:
+        default_name = "ymusic-backup-" + time.strftime("%Y%m%d") + ".zip"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportar copia de seguridad",
+            default_name,
+            "Copia ZIP (*.zip)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".zip"):
+            path += ".zip"
+        try:
+            count = export_backup(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Copia de seguridad", f"No se pudo crear la copia: {exc}")
+            return
+        QMessageBox.information(
+            self,
+            "Copia de seguridad",
+            f"Copia creada con {count} archivo(s):\n{path}",
+        )
+
+    def _restore_backup(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Restaurar copia de seguridad",
+            "",
+            "Copia ZIP (*.zip)",
+        )
+        if not path:
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Restaurar copia",
+                "Se reemplazarán tus ajustes, playlists, favoritos, historial y cola actuales.\n"
+                "¿Continuar?",
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        try:
+            restored = restore_backup(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Restaurar copia", f"No se pudo restaurar: {exc}")
+            return
+        QMessageBox.information(
+            self,
+            "Restaurar copia",
+            "Restaurado: "
+            + ", ".join(restored)
+            + ".\n\nReinicia YMusic Desktop para aplicar los cambios.",
+        )
+        self.done(0)
 
     def _open_log(self) -> None:
         if not os.path.isfile(LOG_PATH):

@@ -759,5 +759,160 @@ class P2Tests(unittest.TestCase):
         self.assertIn("No hay letra", statuses[-1])
 
 
+class M3Tests(unittest.TestCase):
+    def test_total_duration_text(self):
+        from ymusic_app.models import total_duration_text
+
+        self.assertEqual(total_duration_text([]), "—")
+        self.assertEqual(total_duration_text([0, None, "x"]), "—")
+        self.assertEqual(total_duration_text([60, 125]), "3:05")
+        self.assertEqual(total_duration_text([3600, 62]), "1:01:02")
+
+    def test_backup_export_and_restore(self):
+        from ymusic_app import store as st
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src")
+            dst = os.path.join(tmp, "dst")
+            os.makedirs(src)
+            with open(os.path.join(src, "playlists.json"), "w", encoding="utf-8") as fp:
+                fp.write('[{"name": "Favoritas", "songs": []}]')
+            with open(os.path.join(src, "favorites.json"), "w", encoding="utf-8") as fp:
+                fp.write('[{"id": "a", "title": "A"}]')
+            zip_path = os.path.join(tmp, "backup.zip")
+            count = st.export_backup(zip_path, app_dir=src)
+            self.assertEqual(count, 2)
+            self.assertTrue(os.path.isfile(zip_path))
+
+            restored = st.restore_backup(zip_path, app_dir=dst)
+            self.assertEqual(restored, ["favorites.json", "playlists.json"])
+            with open(os.path.join(dst, "playlists.json"), encoding="utf-8") as fp:
+                self.assertIn("Favoritas", fp.read())
+
+            # ZIP sin datos de la app
+            bad = os.path.join(tmp, "bad.zip")
+            import zipfile
+
+            with zipfile.ZipFile(bad, "w") as zf:
+                zf.writestr("otro.txt", "hola")
+            with self.assertRaises(ValueError):
+                st.restore_backup(bad, app_dir=dst)
+
+            # JSON corrupto dentro del ZIP
+            corrupt = os.path.join(tmp, "corrupt.zip")
+            with zipfile.ZipFile(corrupt, "w") as zf:
+                zf.writestr("playlists.json", "{no es json")
+            with self.assertRaises(ValueError):
+                st.restore_backup(corrupt, app_dir=dst)
+
+    def test_download_summary_text(self):
+        from ymusic_app.ui import download_summary_text
+
+        self.assertEqual(download_summary_text(0), "Sin descargas")
+        self.assertEqual(download_summary_text(2), "2 descargada(s)")
+        self.assertEqual(
+            download_summary_text(3, errors=1, cancelled=2),
+            "3 descargada(s), 1 con error, 2 cancelada(s)",
+        )
+
+    def test_volume_step_clamps(self):
+        from types import SimpleNamespace
+        from ymusic_app.ui import MainWindow
+
+        stub = SimpleNamespace()
+        self.assertEqual(MainWindow.volume_step(stub, 80, 5), 85)
+        self.assertEqual(MainWindow.volume_step(stub, 98, 5), 100)
+        self.assertEqual(MainWindow.volume_step(stub, 3, -5), 0)
+        self.assertEqual(MainWindow.volume_step(stub, 50, 0), 50)
+
+    def test_highlight_current_in(self):
+        from types import SimpleNamespace
+        from ymusic_app.ui import MainWindow
+
+        class FakeFont:
+            def __init__(self):
+                self._bold = False
+
+            def bold(self):
+                return self._bold
+
+            def setBold(self, value):
+                self._bold = bool(value)
+
+        class FakeItem:
+            def __init__(self, song):
+                self._song = song
+                self._font = FakeFont()
+                self.fg = "sin-cambios"
+
+            def data(self, _role):
+                return self._song
+
+            def font(self):
+                return self._font
+
+            def setFont(self, font):
+                self._font = font
+
+            def setForeground(self, brush):
+                self.fg = brush
+
+        class FakeList:
+            def __init__(self, items):
+                self._items = items
+
+            def count(self):
+                return len(self._items)
+
+            def item(self, i):
+                return self._items[i]
+
+        songs = [Song(id="a", title="A"), Song(id="b", title="B")]
+        items = [FakeItem(s) for s in songs]
+        stub = SimpleNamespace(
+            current=songs[1], pal={"accent": "#22c55e"}, _highlight_current_in=None
+        )
+        widget = FakeList(items)
+        MainWindow._highlight_current_in(stub, widget)
+        self.assertFalse(items[0].font().bold())
+        self.assertTrue(items[1].font().bold())
+        self.assertNotEqual(items[0].fg, items[1].fg)
+        # Sin canción actual, todo vuelve al estilo normal
+        stub.current = None
+        MainWindow._highlight_current_in(stub, widget)
+        self.assertFalse(items[1].font().bold())
+
+    def test_downloads_finished_notifies_once(self):
+        from types import SimpleNamespace
+        from ymusic_app.ui import DownloadTask, MainWindow
+
+        notes = []
+        statuses = []
+        tasks = [
+            DownloadTask(task_id=1, song=Song(id="a", title="A")),
+            DownloadTask(task_id=2, song=Song(id="b", title="B")),
+        ]
+        tasks[0].status = "done"
+        tasks[1].status = "error"
+        stub = SimpleNamespace(
+            _dl_running=None,
+            dl_tasks=tasks,
+            _dl_summary_reported=None,
+            _status=lambda m: statuses.append(m),
+            _notify=lambda t, m: notes.append((t, m)),
+        )
+        MainWindow._check_downloads_finished(stub)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("error", notes[0][1])
+        MainWindow._check_downloads_finished(stub)
+        self.assertEqual(len(notes), 1)  # no repite el aviso
+        # Si queda algo en cola, no avisa
+        notes.clear()
+        stub._dl_summary_reported = None
+        tasks.append(DownloadTask(task_id=3, song=Song(id="c", title="C")))
+        MainWindow._check_downloads_finished(stub)
+        self.assertEqual(notes, [])
+
+
 if __name__ == "__main__":
     unittest.main()

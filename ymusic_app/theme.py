@@ -70,6 +70,10 @@ QWidget#playerBar {{
     background-color: {c["panel"]};
     border-top: 1px solid {c["border"]};
 }}
+QWidget#miniPlayer {{
+    background-color: {c["panel"]};
+    border: 1px solid {c["accent"]};
+}}
 QFrame#sidePanel {{
     background-color: {c["sidebar"]};
     border-right: 1px solid {c["border"]};

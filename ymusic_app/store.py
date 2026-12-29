@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 APP_NAME = "YMusicDesktop"
@@ -333,6 +334,58 @@ def upsert_cache_entry(entries: list[dict], entry: dict) -> None:
     song_id = str(entry.get("id", ""))
     entries[:] = [e for e in entries if str(e.get("id")) != song_id]
     entries.append(dict(entry))
+
+
+BACKUP_FILES = (
+    "config.json",
+    "playlists.json",
+    "downloads.json",
+    "queue.json",
+    "favorites.json",
+    "history.json",
+)
+
+
+def export_backup(zip_path: str, app_dir: str | None = None) -> int:
+    """Guarda una copia ZIP de los datos (ajustes, playlists, favoritos, historial, cola).
+
+    Devuelve cuántos archivos se incluyeron.
+    """
+    base = app_dir or APP_DIR
+    ensure_dirs()
+    count = 0
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in BACKUP_FILES:
+            path = os.path.join(base, name)
+            if os.path.isfile(path):
+                zf.write(path, name)
+                count += 1
+        zf.writestr("backup_info.txt", f"YMusic Desktop backup v1\n{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+    return count
+
+
+def restore_backup(zip_path: str, app_dir: str | None = None) -> list[str]:
+    """Restaura una copia ZIP creada con export_backup. Devuelve los archivos restaurados."""
+    base = app_dir or APP_DIR
+    os.makedirs(base, exist_ok=True)
+    payload: dict[str, bytes] = {}
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for name in BACKUP_FILES:
+            try:
+                data = zf.read(name)
+            except KeyError:
+                continue
+            try:
+                json.loads(data.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError) as exc:
+                raise ValueError(f"El archivo {name} no tiene un JSON válido: {exc}") from exc
+            payload[name] = data
+    if not payload:
+        raise ValueError("El ZIP no contiene datos de YMusic Desktop.")
+    for name, data in payload.items():
+        with open(os.path.join(base, name), "wb") as fp:
+            fp.write(data)
+    return sorted(payload)
 
 
 def prune_cache_index(entries: list[dict], limit_mb) -> list[dict]:

@@ -20,6 +20,19 @@ def format_duration(seconds) -> str:
     return f"{minutes}:{secs:02d}"
 
 
+def total_duration_text(durations) -> str:
+    """Suma una lista de duraciones (segundos) y la devuelve como 'm:ss' / 'h:mm:ss'."""
+    total = 0
+    for value in durations or ():
+        try:
+            total += max(0, int(value or 0))
+        except (TypeError, ValueError):
+            continue
+    if total <= 0:
+        return "—"
+    return format_duration(total)
+
+
 @dataclass
 class Song:
     id: str

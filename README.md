@@ -1,4 +1,4 @@
-# YMusic Desktop 0.5.0
+# YMusic Desktop 0.6.0
 
 Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con interfaz moderna en **PySide6 (Qt 6)**, extracción de audio con **yt-dlp**, reproducción con **VLC** y descargas en MP3.
 
@@ -11,19 +11,20 @@ Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con in
 - **URL directa de video o de playlist de YouTube** (`watch?v=…`, `youtu.be/…`, Shorts, `playlist?list=…`): una playlist se carga completa (hasta 50 canciones) en los resultados.
 - **Streaming solo audio** con VLC, **calidad seleccionable** (Ahorro / Normal / Alta) y **reintento automático** si el audio falla al abrir (vuelve a resolver el enlace una vez).
 - **Caché de reproducción**: guarda temporalmente el audio de lo que escuchas (0/300/500/1000 MB, por defecto 500) en `%APPDATA%\YMusicDesktop\cache`; si una canción está en caché suena desde disco sin gastar datos. Se puede desactivar en Ajustes.
-- **Cola de reproducción** con auto-avance, **aleatorio**, **repetir** (toda / una) y **reordenar arrastrando**; se guarda y se restaura al abrir.
-- **Atajos de teclado**: `Espacio` play/pausa, `Ctrl+F` buscar, `Ctrl+←/→` anterior/siguiente; **teclas multimedia** globales (⏯ ⏭ ⏮).
+- **Cola de reproducción** con auto-avance, **aleatorio**, **repetir** (toda / una) y **reordenar arrastrando**; se guarda y se restaura al abrir. Muestra la **duración total** de la cola y de cada playlist, y resalta en color la canción que suena en cola, playlists, favoritos, historial y descargas.
+- **Mini-reproductor flotante** (botón 🗗 o menú de la bandeja): ventana compacta siempre encima con título, controles, tiempo y barra de progreso, arrastrable.
+- **Atajos de teclado**: `Espacio` play/pausa, `Ctrl+F` buscar, `Ctrl+←/→` anterior/siguiente, `Ctrl+↑/↓` volumen; **teclas multimedia** globales (⏯ ⏭ ⏮) y `Ctrl+Shift+Espacio` global para play/pausa.
 - **Playlists** locales: crear, renombrar, eliminar, añadir canciones (sin duplicados), reordenar arrastrando y **exportar/importar** en **JSON** o **M3U**.
 - **Favoritos e Historial**: marca con **★** y consulta las últimas 100 reproducidas; **Copiar enlace / Abrir en YouTube** desde el menú contextual.
 - **Descargas**:
   - **MP3 con carátula y etiquetas**, bitrate 128/192/320 kbps, o **original m4a/webm**.
-  - **Cola de descargas** con progreso individual: pausar/reanudar, cancelar, reintentar, limpiar finalizadas y **reintento automático** (hasta 3 intentos).
+  - **Cola de descargas** con progreso individual: pausar/reanudar, cancelar, reintentar, limpiar finalizadas y **reintento automático** (hasta 3 intentos). Al terminar toda la cola, **avisa con un resumen** (descargadas / con error / canceladas).
   - Canciones descargadas marcadas con **✔** y reproducción automática desde el archivo local.
   - **ffmpeg bajo demanda**: se instala solo la primera vez que descargues un MP3 (requiere Python/pip); no va incrustado en la app.
 - **Letra de la canción actual** (lrclib.net): sincronizada con la línea resaltada si hay tiempos; texto plano si no. Con **ajuste fino** (`−/+ 0.5 s` y `0 s`), **copiar letra** y **búsqueda manual** («artista - título») si lrclib no la encuentra.
 - **Temporizador de apagado** (⏱ en la barra del reproductor): detener en 10/15/30/45/60/120 minutos, **al terminar la canción actual** o **al terminar la cola** (cierra la app).
 - **Mini-reproductor en la bandeja del sistema** e **inicio con Windows** minimizado (Ajustes).
-- **Ajustes**: cookies de YouTube con **auto-fallback** (si YouTube pide anti-bot, reintenta con cookies de Edge/Chrome/Firefox) y **asistente de cookies** (guía paso a paso para exportar `cookies.txt` y comprobación del archivo), formato/bitrate/carpeta de descargas, caché, calidad de streaming, tema, bandeja, inicio con Windows, **autoactualización de yt-dlp cada 7 días** (desactivable), **Actualizar yt-dlp** manual, **Abrir registro** y carpeta de datos.
+- **Ajustes**: **copia de seguridad** (exportar/restaurar un ZIP con ajustes, playlists, favoritos, historial y cola), cookies de YouTube con **auto-fallback** (si YouTube pide anti-bot, reintenta con cookies de Edge/Chrome/Firefox) y **asistente de cookies** (guía paso a paso para exportar `cookies.txt` y comprobación del archivo), formato/bitrate/carpeta de descargas, caché, calidad de streaming, tema, bandeja, inicio con Windows, **autoactualización de yt-dlp cada 7 días** (desactivable), **Actualizar yt-dlp** manual, **Abrir registro** y carpeta de datos.
 
 ## Requisitos
 
@@ -46,7 +47,7 @@ Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con in
 3. **Añadir a la cola**, **Añadir a playlist**, **★ Favorito**, **Descargar** (Ctrl/Shift para varias). Clic derecho: copiar enlace, abrir en YouTube, añadir a playlist.
 4. Barra inferior: ⏮ ▶/⏸ ⏭ 🔀 🔁/🔂, progreso y volumen.
 5. **Letra** muestra la letra sincronizada si está disponible; ajusta el desfase con **− / + 0.5 s**, copia la letra o busca otra con «artista - título».
-6. El botón **⏱** de la barra inferior programa el temporizador: en X minutos, al terminar la canción o al terminar la cola.
+6. El botón **⏱** de la barra inferior programa el temporizador: en X minutos, al terminar la canción o al terminar la cola; el botón **🗗** abre el mini-reproductor flotante.
 7. Pestañas **Descargas** (cola + biblioteca offline), **Favoritos** e **Historial**.
 8. **Playlists → Exportar…/Importar…** (JSON o M3U).
 9. Cerrar la ventana la oculta en la bandeja; salir de verdad desde el menú del icono.
@@ -71,14 +72,14 @@ En `%APPDATA%\YMusicDesktop\`: `config.json`, `playlists.json`, `downloads.json`
 python -m unittest discover -s tests -v
 ```
 
-40 pruebas sin red: modelos, configuración, cola persistente, playlists, descargas, URL de video y playlist, orden/paginación, aleatorio/repetir, letras (texto y sincronizadas), ffmpeg, calidad de streaming, bitrate MP3, caché, fallback de cookies, reintento de streaming, teclas multimedia, descargas, inicio con Windows, historial y favoritos, errores de yt-dlp, filtros de resultados, comprobación de `cookies.txt`, autoactualización de yt-dlp, temporizador y desfase de letra, y reproducción real de un WAV con VLC.
+46 pruebas sin red: modelos, configuración, cola persistente, playlists, descargas, URL de video y playlist, orden/paginación, aleatorio/repetir, letras (texto y sincronizadas), ffmpeg, calidad de streaming, bitrate MP3, caché, fallback de cookies, reintento de streaming, teclas multimedia, descargas, inicio con Windows, historial y favoritos, errores de yt-dlp, filtros de resultados, comprobación de `cookies.txt`, autoactualización de yt-dlp, temporizador y desfase de letra, duración total, copia de seguridad ZIP, resumen de descargas, volumen por pasos y resaltado de la canción actual, y reproducción real de un WAV con VLC.
 
 Validado en vivo: búsqueda y paginación/orden real, playlist real, descarga a caché, streaming con VLC, MP3 con carátula, pausar/cancelar/reintentar descargas, ffmpeg bajo demanda, letras sincronizadas, favoritos/historial, exportar/importar JSON/M3U e instalador.
 
 ## Compilar
 
 - **App**: `build_exe.bat` → `dist\YMusicDesktop\YMusicDesktop.exe` (~192 MB, sin ffmpeg incrustado).
-- **Instalador**: `build_installer.bat` → `installer_output\YMusicDesktop-Setup-0.5.0.exe`.
+- **Instalador**: `build_installer.bat` → `installer_output\YMusicDesktop-Setup-0.6.0.exe`.
 
 ## Limitaciones conocidas
 

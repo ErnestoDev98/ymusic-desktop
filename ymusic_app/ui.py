@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import requests
 from PySide6.QtCore import QByteArray, QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QDesktopServices,
     QIcon,
@@ -70,7 +71,7 @@ from .backend import (
     ytdlp_version,
 )
 from .dialogs import LyricsDialog, SettingsDialog
-from .models import Song, format_duration
+from .models import Song, format_duration, total_duration_text
 from .startup import set_startup_enabled
 from .store import (
     CACHE_DIR,
@@ -114,6 +115,18 @@ def sleep_remaining(deadline: float, now: float | None = None) -> int:
         return 0
     current = time.time() if now is None else float(now)
     return max(0, int(round(target - current)))
+
+
+def download_summary_text(done: int, errors: int = 0, cancelled: int = 0) -> str:
+    """Resumen legible de la cola de descargas al terminar."""
+    parts: list[str] = []
+    if done:
+        parts.append(f"{done} descargada(s)")
+    if errors:
+        parts.append(f"{errors} con error")
+    if cancelled:
+        parts.append(f"{cancelled} cancelada(s)")
+    return ", ".join(parts) if parts else "Sin descargas"
 
 
 class Bridge(QObject):
@@ -205,6 +218,8 @@ class MainWindow(QMainWindow):
         self._loading_search = False
         self._sleep_mode = "off"  # off | time | track | queue
         self._sleep_deadline = 0.0
+        self.mini_player = None
+        self._dl_summary_reported = None
 
         q_songs, q_index = load_queue()
         if q_songs:
@@ -491,6 +506,10 @@ class MainWindow(QMainWindow):
         actions.addStretch(1)
         lay.addLayout(actions)
 
+        self.lbl_queue_total = QLabel("")
+        self.lbl_queue_total.setObjectName("muted")
+        lay.addWidget(self.lbl_queue_total)
+
         self.list_queue = ReorderListWidget()
         self.list_queue.setDragDropMode(QAbstractItemView.InternalMove)
         self.list_queue.setDefaultDropAction(Qt.MoveAction)
@@ -749,6 +768,11 @@ class MainWindow(QMainWindow):
         self.btn_timer.setToolTip("Temporizador de apagado")
         self.btn_timer.clicked.connect(self.on_sleep_timer_menu)
         controls.addWidget(self.btn_timer)
+        self.btn_mini = QPushButton("🗗")
+        self.btn_mini.setObjectName("iconButton")
+        self.btn_mini.setToolTip("Mini-reproductor flotante")
+        self.btn_mini.clicked.connect(self.on_toggle_mini_player)
+        controls.addWidget(self.btn_mini)
         controls.addStretch(1)
         center.addLayout(controls)
 
@@ -1109,6 +1133,41 @@ class MainWindow(QMainWindow):
                 item.setFont(font)
                 item.setForeground(QColor(self.pal["accent"]))
             self.list_queue.addItem(item)
+        self._update_queue_total()
+
+    def _update_queue_total(self) -> None:
+        count = len(self.queue)
+        if not count:
+            self.lbl_queue_total.setText("La cola está vacía.")
+            return
+        total = total_duration_text([s.duration for s in self.queue])
+        self.lbl_queue_total.setText(f"{count} canción(es) · duración total {total}")
+
+    def _highlight_current_in(self, widget: QListWidget) -> None:
+        """Pinta en acento la canción que suena dentro de una lista."""
+        cur_id = str(self.current.id) if self.current is not None else ""
+        accent = QColor(self.pal["accent"])
+        for i in range(widget.count()):
+            item = widget.item(i)
+            if item is None:
+                continue
+            song = item.data(Qt.UserRole)
+            is_current = bool(cur_id) and isinstance(song, Song) and str(song.id) == cur_id
+            font = item.font()
+            if bool(font.bold()) != is_current:
+                font.setBold(is_current)
+                item.setFont(font)
+            item.setForeground(accent if is_current else QBrush())
+
+    def _update_current_highlights(self) -> None:
+        for widget in (
+            getattr(self, "list_pl_tracks", None),
+            getattr(self, "list_favorites", None),
+            getattr(self, "list_history", None),
+            getattr(self, "list_downloads", None),
+        ):
+            if widget is not None:
+                self._highlight_current_in(widget)
 
     def play_index(self, index: int) -> None:
         if 0 <= index < len(self.queue):
@@ -1199,6 +1258,8 @@ class MainWindow(QMainWindow):
         self.lbl_time_cur.setText("0:00")
         self.lbl_time_total.setText("0:00")
         self._set_play_icon(False)
+        self._update_current_highlights()
+        self._update_mini_player()
 
     # ------------------------------------------------------------- playlists
     def _current_playlist(self) -> dict | None:
@@ -1236,9 +1297,12 @@ class MainWindow(QMainWindow):
         if not pl:
             self.lbl_pl_title.setText("Selecciona o crea una playlist")
             return
-        self.lbl_pl_title.setText(f"{pl['name']}  ·  {len(pl.get('songs', []))} canción(es)")
-        for data in pl.get("songs", []):
-            song = Song.from_dict(data)
+        pl_songs = [Song.from_dict(d) for d in pl.get("songs", [])]
+        total = total_duration_text([s.duration for s in pl_songs])
+        self.lbl_pl_title.setText(
+            f"{pl['name']}  ·  {len(pl_songs)} canción(es)  ·  duración total {total}"
+        )
+        for song in pl_songs:
             text = song.title
             if song.channel:
                 text += f"  —  {song.channel}"
@@ -1246,6 +1310,7 @@ class MainWindow(QMainWindow):
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, song)
             self.list_pl_tracks.addItem(item)
+        self._highlight_current_in(self.list_pl_tracks)
 
     def _on_playlist_reordered(self) -> None:
         pl = self._current_playlist()
@@ -1407,6 +1472,7 @@ class MainWindow(QMainWindow):
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, song)
             self.list_downloads.addItem(item)
+        self._highlight_current_in(self.list_downloads)
 
     def on_play_download_selected(self) -> None:
         item = self.list_downloads.currentItem()
@@ -1473,6 +1539,7 @@ class MainWindow(QMainWindow):
             )
             return
         self._refresh_dlq_table()
+        self._dl_summary_reported = None
         msg = f"{added} descarga(s) en cola…"
         if skipped:
             msg += f" ({skipped} ya descargada(s))"
@@ -1608,6 +1675,7 @@ class MainWindow(QMainWindow):
             self._refresh_downloads_ui()
             self._refresh_search_view()
             self._status(f"Descargado: {task.song.title}")
+        self._check_downloads_finished()
         QTimer.singleShot(0, self._pump_downloads)
 
     def _on_dl_failed(self, task_id: int, message: str) -> None:
@@ -1635,6 +1703,7 @@ class MainWindow(QMainWindow):
             log_event("download_error: " + str(message))
             self._status("Error en la descarga.")
             self._warn("Descarga", f"{task.song.title}:\n{message}")
+        self._check_downloads_finished()
         QTimer.singleShot(0, self._pump_downloads)
 
     def _on_dl_cancelled(self, task_id: int) -> None:
@@ -1644,6 +1713,7 @@ class MainWindow(QMainWindow):
             task.status = "cancelled"
             self._update_dlq_task(task)
             self._status(f"Descarga cancelada: {task.song.title}")
+        self._check_downloads_finished()
         QTimer.singleShot(0, self._pump_downloads)
 
     def on_toggle_pause_download(self) -> None:
@@ -1702,8 +1772,31 @@ class MainWindow(QMainWindow):
             if t.status in ("queued", "downloading", "paused", "cancelling")
         ]
         if len(self.dl_tasks) != antes:
+            self._dl_summary_reported = None
             self._refresh_dlq_table()
             self._status("Lista de descargas limpiada.")
+
+    def _check_downloads_finished(self) -> None:
+        """Avisa por la bandeja cuando no queda nada activo en la cola de descargas."""
+        if self._dl_running is not None:
+            return
+        if any(
+            t.status in ("queued", "downloading", "paused", "cancelling")
+            for t in self.dl_tasks
+        ):
+            return
+        done = sum(1 for t in self.dl_tasks if t.status == "done")
+        errors = sum(1 for t in self.dl_tasks if t.status == "error")
+        cancelled = sum(1 for t in self.dl_tasks if t.status == "cancelled")
+        if not (done or errors or cancelled):
+            return
+        signature = (done, errors, cancelled)
+        if signature == self._dl_summary_reported:
+            return
+        self._dl_summary_reported = signature
+        summary = download_summary_text(done, errors, cancelled)
+        self._status("Cola de descargas terminada: " + summary + ".")
+        self._notify("Descargas terminadas", summary)
 
     # ------------------------------------------------------------- reproducción
     def play_song(self, song: Song, add_to_queue: bool = True) -> None:
@@ -1845,6 +1938,8 @@ class MainWindow(QMainWindow):
         self.lbl_now_channel.setText(
             song.channel or ("Archivo local" if song.is_local else "")
         )
+        self._update_current_highlights()
+        self._update_mini_player()
         art = self._art_cache.get(song.id)
         if art is not None:
             self.lbl_art.setPixmap(art)
@@ -1946,6 +2041,17 @@ class MainWindow(QMainWindow):
         if self.player is not None:
             self.player.set_volume(int(value))
 
+    def on_volume_step(self, delta: int) -> None:
+        """Sube o baja el volumen (Ctrl+↑ / Ctrl+↓) sin pasar de 0..100."""
+        new_value = self.volume_step(self.slider_volume.value(), delta)
+        if new_value != self.slider_volume.value():
+            self.slider_volume.setValue(new_value)
+        self._status(f"Volumen: {new_value}%")
+
+    def volume_step(self, current: int, delta: int) -> int:
+        """Cálculo puro del nuevo volumen (para pruebas)."""
+        return max(0, min(100, int(current) + int(delta)))
+
     def _on_tick(self) -> None:
         if self._sleep_mode == "time" and self._sleep_deadline:
             remaining = sleep_remaining(self._sleep_deadline)
@@ -1955,6 +2061,7 @@ class MainWindow(QMainWindow):
                 self._notify("Temporizador", "Reproducción detenida por el temporizador.")
                 return
             self._update_sleep_tooltip(remaining)
+        self._update_mini_player()
         if self.player is None or self.current is None:
             return
         playing = self.player.is_playing()
@@ -2181,6 +2288,39 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    # ------------------------------------------------------------- mini-reproductor
+    def on_toggle_mini_player(self) -> None:
+        if self.mini_player is None:
+            from .miniplayer import MiniPlayer
+
+            self.mini_player = MiniPlayer(self)
+        if self.mini_player.isVisible():
+            self.mini_player.hide()
+            self._status("Mini-reproductor oculto.")
+            return
+        self.mini_player.show()
+        self._update_mini_player()
+        self._status("Mini-reproductor activado.")
+
+    def _update_mini_player(self) -> None:
+        mini = self.mini_player
+        if mini is None or not mini.isVisible():
+            return
+        song = self.current
+        if song is None:
+            mini.sync("Nada en reproducción", "", False, 0, 0)
+            return
+        pos = 0
+        length = song.duration * 1000 if song.duration else 0
+        if self.player is not None:
+            try:
+                pos = self.player.get_time()
+                length = self.player.get_length() or length
+            except Exception:
+                pass
+        playing = bool(self.player is not None and self.player.is_playing())
+        mini.sync(song.title, song.channel, playing, pos, length)
+
     # ------------------------------------------------------------- bandeja del sistema
     def _setup_tray(self) -> None:
         if not self._enable_tray or not self._persist:
@@ -2194,6 +2334,8 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         act_show = menu.addAction("Mostrar YMusic Desktop")
         act_show.triggered.connect(self.show_window)
+        act_mini = menu.addAction("🗗  Mini-reproductor")
+        act_mini.triggered.connect(self.on_toggle_mini_player)
         menu.addSeparator()
         self.tray_act_play = menu.addAction("▶  Reproducir")
         self.tray_act_play.triggered.connect(self.on_play_pause)
@@ -2333,6 +2475,13 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
             self.player = None
+        if self.mini_player is not None:
+            try:
+                self.mini_player.hide()
+                self.mini_player.close()
+            except Exception:
+                pass
+            self.mini_player = None
         if self.tray is not None:
             try:
                 self.tray.hide()
@@ -2354,6 +2503,7 @@ class MainWindow(QMainWindow):
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, song)
             self.list_favorites.addItem(item)
+        self._highlight_current_in(self.list_favorites)
 
     def _refresh_history_ui(self) -> None:
         self.list_history.clear()
@@ -2366,6 +2516,7 @@ class MainWindow(QMainWindow):
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, song)
             self.list_history.addItem(item)
+        self._highlight_current_in(self.list_history)
 
     def _record_history(self, song: Song) -> None:
         if not self._persist:
@@ -2697,6 +2848,8 @@ class MainWindow(QMainWindow):
                 ("Ctrl+F", self._focus_search),
                 ("Ctrl+Right", self.on_next_track),
                 ("Ctrl+Left", self.on_prev_track),
+                ("Ctrl+Up", lambda: self.on_volume_step(5)),
+                ("Ctrl+Down", lambda: self.on_volume_step(-5)),
                 ("Space", self._shortcut_space),
             ):
                 sc = QShortcut(QKeySequence(seq), self)
@@ -2734,8 +2887,13 @@ class MainWindow(QMainWindow):
             ]
             user32.RegisterHotKey.restype = ctypes.c_bool
             self._media_hwnd = int(self.winId())
-            for ident, vk in ((0x4D01, 0xB3), (0x4D02, 0xB0), (0x4D03, 0xB1)):
-                if user32.RegisterHotKey(self._media_hwnd, ident, 0, vk):
+            for ident, mods, vk in (
+                (0x4D01, 0x4000, 0xB3),  # ⏯ multimedia
+                (0x4D02, 0x4000, 0xB0),  # ⏭ multimedia
+                (0x4D03, 0x4000, 0xB1),  # ⏮ multimedia
+                (0x4D04, 0x4000 | 0x0002 | 0x0004, 0x20),  # Ctrl+Shift+Espacio (global)
+            ):
+                if user32.RegisterHotKey(self._media_hwnd, ident, mods, vk):
                     self._media_hotkeys.append(ident)
         except Exception as exc:
             log_event("media_hotkeys: " + repr(exc))
@@ -2801,6 +2959,7 @@ class MainWindow(QMainWindow):
                             0x4D01: "play",
                             0x4D02: "next",
                             0x4D03: "prev",
+                            0x4D04: "play",
                         }.get(ident)
                         if action == "play":
                             self.on_play_pause()

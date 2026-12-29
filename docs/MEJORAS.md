@@ -1,6 +1,6 @@
 # YMusic Desktop — Lista de mejoras (backlog)
 
-Versión actual: **0.5.0** · Actualizado: 2026-12-29
+Versión actual: **0.6.0** · Actualizado: 2026-12-29
 
 Estados: `[ ]` pendiente · `[~]` en curso · `[x]` hecho
 Prioridad: **P1** (próxima tanda) · **P2** (media) · **P3** (cuando se pueda)
@@ -19,7 +19,7 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 
 - [x] **M05 · Reintento automático de streaming** — si VLC falla al abrir el audio (enlace caducado, fallo de red), resolver de nuevo la URL y reintentar una vez. P1 · Esfuerzo B
 - [x] **M06 · Caché temporal de reproducción** — guardar las últimas canciones escuchadas (límite configurable, p. ej. 500 MB) y reproducirlas desde disco si vuelven a sonar. Ahorra datos con conexión inestable. P1 · Esfuerzo M
-- [ ] **M07 · Mini-reproductor flotante** — ventana compacta siempre visible (título, controles, progreso) además de la bandeja. P2 · Esfuerzo M
+- [x] **M07 · Mini-reproductor flotante** — ventana compacta siempre visible (título, controles, progreso) además de la bandeja. P2 · Esfuerzo M
 - [ ] **M08 · Panel multimedia de Windows 11 (SMTC)** — título, carátula y controles en el overlay del sistema; se mantienen los atajos globales actuales. P2 · Esfuerzo M
 - [ ] **M09 · Ecualizador** — presets de VLC (Normal, Rock, Pop, Voces, Graves) y ajuste manual. P2 · Esfuerzo M
 - [x] **M10 · Temporizador de apagado** — detener tras X minutos, al terminar la canción o la cola. P2 · Esfuerzo B
@@ -29,14 +29,14 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 
 - [ ] **M12 · Importar música local** — añadir archivos/carpetas propias a una biblioteca local mezclada con las descargas. P2 · Esfuerzo M
 - [ ] **M13 · Multi-selección y arrastrar a playlist** — selección múltiple en Favoritos/Historial/Playlists y arrastrar canciones desde los resultados a una playlist. P2 · Esfuerzo B-M
-- [ ] **M14 · Resaltar la canción actual** en cola, playlists y favoritos; mostrar duración total de cola/playlist. P2 · Esfuerzo B
-- [ ] **M15 · Backup y restauración** — exportar/importar Favoritos e Historial y copia completa de tus datos (playlists, favoritos, historial, ajustes) en un ZIP. P2 · Esfuerzo B
+- [x] **M14 · Resaltar la canción actual** en cola, playlists y favoritos; mostrar duración total de cola/playlist. P2 · Esfuerzo B
+- [x] **M15 · Backup y restauración** — exportar/importar Favoritos e Historial y copia completa de tus datos (playlists, favoritos, historial, ajustes) en un ZIP. P2 · Esfuerzo B
 
 ## D. Descargas
 
 - [ ] **M16 · Descargas concurrentes configurables** — 1 a 3 descargas a la vez (ajuste). P2 · Esfuerzo M
 - [ ] **M17 · Reanudar descargas canceladas** — conservar `.part` y continuar en lugar de borrarlo, con opción de descartar. P2 · Esfuerzo M
-- [ ] **M18 · Aviso al terminar toda la cola de descargas** — notificación de bandeja con el resumen. P3 · Esfuerzo B
+- [x] **M18 · Aviso al terminar toda la cola de descargas** — notificación de bandeja con el resumen. P3 · Esfuerzo B
 
 ## E. Red, cookies y yt-dlp
 
@@ -47,7 +47,7 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 
 ## F. Interfaz y atajos
 
-- [ ] **M23 · Atajos extra** — volumen con `Ctrl+↑/↓` y play/pausa global con `Ctrl+Shift+Space`. P3 · Esfuerzo B
+- [x] **M23 · Atajos extra** — volumen con `Ctrl+↑/↓` y play/pausa global con `Ctrl+Shift+Space`. P3 · Esfuerzo B
 - [ ] **M24 · Personalización de interfaz** — tamaño de fuente ajustable y color de acento configurable. P3 · Esfuerzo B-M
 
 ## G. Distribución y calidad
@@ -66,7 +66,8 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 - 0.3.0: letras sincronizadas, Favoritos, Historial, copiar enlace/abrir en YouTube, exportar/importar playlists JSON y M3U, bitrate MP3, reintento automático de descargas, ffmpeg bajo demanda (app más ligera).
 - 0.4.0: URLs de playlist, paginación/orden de búsqueda, reintento automático de streaming, caché de reproducción y auto-fallback de cookies.
 - 0.5.0: filtros de resultados (ocultar descargadas/favoritas y rango de duración), temporizador de apagado (minutos / fin de canción / fin de cola), ajuste fino de letra (−/+0.5 s, copiar, búsqueda manual), asistente de cookies con comprobación de `cookies.txt` y autoactualización de yt-dlp cada 7 días.
+- 0.6.0: mini-reproductor flotante, resaltado de la canción actual y duración total de cola/playlist, copia de seguridad ZIP (exportar/restaurar), aviso al terminar la cola de descargas, `Ctrl+↑/↓` volumen y `Ctrl+Shift+Espacio` global.
 
 ## Próxima tanda sugerida
 
-M07 · M14 · M15 · M18 · M23
+M04 · M09 · M12 · M13 · M16
