@@ -91,6 +91,8 @@ def default_config() -> dict:
         "keep_partial_downloads": True,  # conservar .part para reanudar
         "accent_color": "",  # color de acento personalizado (#rrggbb) o vacío
         "font_size_pt": 10,  # tamaño de fuente de la interfaz (8..16)
+        "video_mode": False,  # mostrar el vídeo en lugar de solo el audio
+        "video_quality": "auto",  # auto | 360 | 480 | 720
     }
 
 
@@ -171,6 +173,9 @@ def load_config() -> dict:
         cfg["font_size_pt"] = max(8, min(16, int(cfg.get("font_size_pt", 10))))
     except (TypeError, ValueError):
         cfg["font_size_pt"] = 10
+    cfg["video_mode"] = bool(cfg.get("video_mode", False))
+    quality = str(cfg.get("video_quality") or "auto").lower()
+    cfg["video_quality"] = quality if quality in ("auto", "360", "480", "720") else "auto"
     cfg["start_with_windows"] = bool(cfg.get("start_with_windows", False))
     cfg["shuffle"] = bool(cfg.get("shuffle", False))
     cfg["close_to_tray"] = bool(cfg.get("close_to_tray", True))

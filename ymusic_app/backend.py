@@ -73,6 +73,12 @@ STREAM_FORMATS = {
     "normal": AUDIO_FORMAT,
     "high": "bestaudio[abr>=160]/bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
 }
+VIDEO_QUALITIES = (
+    ("auto", "Automática (mejor disponible)"),
+    ("360", "360p"),
+    ("480", "480p"),
+    ("720", "720p"),
+)
 YT_URL_RE = re.compile(
     r"(?:youtube\.com/(?:watch\?(?:[^\s]*?&)?v=|shorts/|live/|embed/)|youtu\.be/)"
     r"([0-9A-Za-z_-]{11})"
@@ -115,6 +121,39 @@ def stream_format_for(config: dict | None) -> str:
 
 
 PLAYLIST_URL_RE = re.compile(r"[?&]list=([0-9A-Za-z_-]{10,50})")
+
+
+def video_format_for(config: dict | None, height: int = 0) -> str:
+    """Formato de vídeo **progresivo** (imagen + sonido en el mismo archivo, sin descargar).
+
+    YouTube solo ofrece así 360p/720p (formatos 18 y 22); para calidades mayores
+    haría falta descargar y mezclar con ffmpeg, cosa que aquí no se hace.
+    """
+    try:
+        h = int(height or 0)
+    except (TypeError, ValueError):
+        h = 0
+    if h > 0:
+        return (
+            f"best[height<=?{h}][vcodec!=none][acodec!=none][ext=mp4]"
+            f"/best[height<=?{h}][vcodec!=none][acodec!=none]"
+            f"/best[height<=?{h}]/best"
+        )
+    return "best[vcodec!=none][acodec!=none][ext=mp4]/best[vcodec!=none][acodec!=none]/best"
+
+
+def stream_input_options(video: bool, start_ms: int = 0) -> list[str]:
+    """Opciones de entrada de VLC: `:no-video` en audio y `:start-time` para reanudar."""
+    options: list[str] = []
+    if not video:
+        options.append(":no-video")
+    try:
+        ms = int(start_ms or 0)
+    except (TypeError, ValueError):
+        ms = 0
+    if ms > 0:
+        options.append(f":start-time={ms / 1000:.3f}")
+    return options
 
 
 def parse_youtube_playlist_url(text: str) -> str:
@@ -793,15 +832,21 @@ def get_song_info(url: str, config: dict | None = None) -> Song:
     )
 
 
-def resolve_stream(song: Song, config: dict | None = None) -> tuple[str, dict]:
-    """Obtiene la URL directa del audio (solo audio) y cabeceras HTTP para VLC."""
+def resolve_stream(
+    song: Song,
+    config: dict | None = None,
+    video: bool = False,
+    video_height: int = 0,
+) -> tuple[str, dict]:
+    """Obtiene la URL directa del audio (o del vídeo) y cabeceras HTTP para VLC."""
     _require_ytdlp()
     url = song.url or f"https://www.youtube.com/watch?v={song.id}"
     info = None
     last_exc = None
     for cfg in _cookie_configs(config):
         opts = _base_opts(cfg)
-        opts.update({"skip_download": True, "format": stream_format_for(cfg)})
+        fmt = video_format_for(cfg, video_height) if video else stream_format_for(cfg)
+        opts.update({"skip_download": True, "format": fmt})
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
@@ -819,7 +864,8 @@ def resolve_stream(song: Song, config: dict | None = None) -> tuple[str, dict]:
         raise YtMusicError(friendly_error(last_exc)) from last_exc
     direct = (info or {}).get("url")
     if not direct:
-        raise YtMusicError("YouTube no devolvió un enlace de audio para esta canción.")
+        que = "vídeo" if video else "audio"
+        raise YtMusicError(f"YouTube no devolvió un enlace de {que} para esta canción.")
     headers = info.get("http_headers") or {}
     return str(direct), dict(headers)
 
@@ -1307,7 +1353,7 @@ def download_update(url: str, dest_path: str, progress_cb=None) -> str:
 # ---------------------------------------------------------------------------
 
 class VlcPlayer:
-    """Envoltorio sencillo de python-vlc para audio."""
+    """Envoltorio sencillo de python-vlc para audio y vídeo."""
 
     def __init__(self) -> None:
         if vlc is None:
@@ -1315,7 +1361,9 @@ class VlcPlayer:
                 "VLC no está disponible. Instala VLC (videolan.org) y python-vlc."
             )
         try:
-            self.instance = vlc.Instance("--no-video", "--quiet")
+            # Sin --no-video: el vídeo se pide por canción con la opción :no-video
+            # cuando solo se quiere sonido (así no se abre ninguna ventana de VLC).
+            self.instance = vlc.Instance("--quiet")
             self.player = self.instance.media_player_new()
         except Exception as exc:  # noqa: BLE001
             raise YtMusicError(f"No se pudo iniciar VLC: {exc}") from exc
@@ -1323,6 +1371,7 @@ class VlcPlayer:
         self._eq_preset = "off"
         self._eq_bands: list[float] = []
         self._eq = None
+        self.video = False
 
     @staticmethod
     def _add_headers(media, headers: dict | None) -> None:
@@ -1339,17 +1388,52 @@ class VlcPlayer:
             elif lk == "cookie":
                 media.add_option(":http-cookie=" + str(value))
 
-    def play_url(self, url: str, headers: dict | None = None) -> None:
+    def set_video_output(self, hwnd: int) -> None:
+        """Dibuja el vídeo dentro del widget cuyo HWND se pasa (0 = desacoplar)."""
+        try:
+            hwnd = int(hwnd or 0)
+        except (TypeError, ValueError):
+            hwnd = 0
+        try:
+            if os.name == "nt":
+                self.player.set_hwnd(hwnd)
+            else:
+                self.player.set_xwindow(hwnd)
+        except Exception as exc:  # noqa: BLE001
+            log_event("set_video_output: " + repr(exc))
+
+    def set_video(self, enabled: bool = True) -> None:
+        """Activa o desactiva la salida de vídeo (afecta a la siguiente reproducción)."""
+        self.video = bool(enabled)
+
+    def _add_input_options(self, media, video: bool, start_ms: int = 0) -> None:
+        for option in stream_input_options(video, start_ms):
+            media.add_option(option)
+
+    def play_url(
+        self,
+        url: str,
+        headers: dict | None = None,
+        video: bool | None = None,
+        start_ms: int = 0,
+    ) -> None:
+        if video is None:
+            video = self.video
         media = self.instance.media_new(url)
         self._add_headers(media, headers)
+        self._add_input_options(media, bool(video), start_ms)
         self.current_url = url
         self.player.set_media(media)
         self.player.play()
         self._apply_equalizer()
 
-    def play_file(self, path: str) -> None:
+    def play_file(self, path: str, video: bool | None = None, start_ms: int = 0) -> None:
+        if video is None:
+            video = self.video
         self.current_url = ""
-        self.player.set_media(self.instance.media_new_path(path))
+        media = self.instance.media_new_path(path)
+        self._add_input_options(media, bool(video), start_ms)
+        self.player.set_media(media)
         self.player.play()
         self._apply_equalizer()
 

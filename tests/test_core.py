@@ -96,6 +96,21 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(again["cookies_mode"], "file")
         self.assertEqual(again["cookies_file"], "C:/tmp/cookies.txt")
 
+    def test_video_config_defaults_and_roundtrip(self):
+        cfg = store.load_config()
+        self.assertIs(cfg["video_mode"], False)
+        self.assertEqual(cfg["video_quality"], "auto")
+        cfg["video_mode"] = True
+        cfg["video_quality"] = "720"
+        store.save_config(cfg)
+        again = store.load_config()
+        self.assertIs(again["video_mode"], True)
+        self.assertEqual(again["video_quality"], "720")
+        # Una calidad desconocida vuelve a «auto».
+        again["video_quality"] = "9999"
+        store.save_config(again)
+        self.assertEqual(store.load_config()["video_quality"], "auto")
+
     def test_playlists_crud_and_no_duplicates(self):
         playlists: list[dict] = []
         self.assertTrue(store.create_playlist(playlists, "Favoritas"))
@@ -1238,6 +1253,106 @@ class ThemeCustomizationTests(unittest.TestCase):
 
     def test_qss_includes_custom_accent(self):
         self.assertIn("#00aaff", build_qss("dark", "#00aaff", 10))
+
+    def test_qss_styles_video_host(self):
+        self.assertIn("QFrame#videoHost", build_qss("dark"))
+
+
+class VideoModeTests(unittest.TestCase):
+    """Modo vídeo: formato progresivo y utilidades del reproductor."""
+
+    def test_video_format_prefers_progressive(self):
+        from ymusic_app.backend import video_format_for
+
+        fmt = video_format_for({}, 0)
+        self.assertIn("vcodec!=none", fmt)
+        self.assertIn("acodec!=none", fmt)
+        self.assertNotIn("+", fmt)  # nada de mezclar vídeo+audio con ffmpeg
+
+    def test_video_format_respects_height(self):
+        from ymusic_app.backend import video_format_for
+
+        self.assertIn("height<=?480", video_format_for({}, 480))
+        self.assertIn("height<=?720", video_format_for({}, "720"))
+        self.assertEqual(video_format_for({}, -5)[:4], "best")
+
+    def test_video_qualities_list(self):
+        from ymusic_app.backend import VIDEO_QUALITIES
+
+        keys = [k for k, _ in VIDEO_QUALITIES]
+        self.assertEqual(keys, ["auto", "360", "480", "720"])
+
+    def test_vlc_video_flag_and_output(self):
+        player = VlcPlayer()
+        try:
+            player.set_video(True)
+            self.assertTrue(player.video)
+            player.set_video_output(0)
+            player.set_video(False)
+            self.assertFalse(player.video)
+        finally:
+            player.release()
+
+    def test_stream_input_options_audio_and_video(self):
+        from ymusic_app.backend import stream_input_options
+
+        self.assertEqual(stream_input_options(False), [":no-video"])
+        self.assertEqual(stream_input_options(True), [])
+        self.assertEqual(stream_input_options(False, 45000), [":no-video", ":start-time=45.000"])
+        self.assertEqual(stream_input_options(True, 1500), [":start-time=1.500"])
+        self.assertEqual(stream_input_options(True, "no-es-numero"), [])
+
+    def test_vlc_applies_input_options_to_media(self):
+        class FakeMedia:
+            def __init__(self):
+                self.options = []
+
+            def add_option(self, option):
+                self.options.append(option)
+
+        player = VlcPlayer()
+        try:
+            audio = FakeMedia()
+            player._add_input_options(audio, False, 0)
+            self.assertEqual(audio.options, [":no-video"])
+            video = FakeMedia()
+            player._add_input_options(video, True, 4200)
+            self.assertEqual(video.options, [":start-time=4.200"])
+        finally:
+            player.release()
+
+    def test_resolve_stream_video_asks_for_progressive_format(self):
+        from unittest import mock
+        from ymusic_app import backend
+
+        seen = []
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                seen.append(self.opts)
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                return {"url": "https://example/video", "http_headers": {"User-Agent": "UA"}}
+
+        song = Song(id="Cr8K88UcO0s", title="T")
+        with mock.patch.object(backend, "_browser_has_profile", return_value=True), mock.patch.object(
+            backend.yt_dlp, "YoutubeDL", FakeYDL
+        ):
+            url, headers = backend.resolve_stream(
+                song, {"cookies_mode": "none"}, video=True, video_height=480
+            )
+        self.assertEqual(url, "https://example/video")
+        self.assertEqual(headers.get("User-Agent"), "UA")
+        self.assertIn("height<=?480", seen[0]["format"])
+        self.assertIn("vcodec!=none", seen[0]["format"])
+        self.assertIn("acodec!=none", seen[0]["format"])
 
 
 if __name__ == "__main__":

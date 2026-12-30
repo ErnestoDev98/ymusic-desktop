@@ -1,3 +1,3 @@
 """YMusic Desktop: reproductor de música de YouTube para PC."""
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"

@@ -108,8 +108,13 @@ QMainWindow, QDialog, QMessageBox, QInputDialog {{
     background-color: {c["bg"]};
 }}
 QWidget#central, QWidget#contentArea, QWidget#searchPage, QWidget#queuePage,
-QWidget#playlistsPage, QWidget#downloadsPage, QStackedWidget {{
+QWidget#playlistsPage, QWidget#downloadsPage, QWidget#videoPage, QStackedWidget {{
     background-color: {c["bg"]};
+}}
+QFrame#videoHost {{
+    background-color: #000000;
+    border: 1px solid {c["border"]};
+    border-radius: 8px;
 }}
 QWidget#topBar {{
     background-color: {c["panel"]};

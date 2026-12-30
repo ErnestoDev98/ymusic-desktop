@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -66,6 +67,7 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .backend import (
     DownloadCancelled,
+    VIDEO_QUALITIES,
     VlcPlayer,
     YtMusicError,
     download_audio,
@@ -344,6 +346,10 @@ class MainWindow(QMainWindow):
         self._sleep_deadline = 0.0
         self.mini_player = None
         self._dl_summary_reported = None
+        self.video_mode = bool(self.cfg.get("video_mode", False))
+        self._page_before_video = 0
+        self._last_nav_row = 0
+        self._resume_after_play = 0
 
         q_songs, q_index = load_queue()
         if q_songs:
@@ -496,6 +502,7 @@ class MainWindow(QMainWindow):
             "⬇  Descargas",
             "★  Favoritos",
             "🕘  Historial",
+            "🎬  Vídeo",
         ):
             self.nav.addItem(QListWidgetItem(text))
         self.nav.setCurrentRow(0)
@@ -515,7 +522,9 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_downloads_page())
         self.stack.addWidget(self._build_favorites_page())
         self.stack.addWidget(self._build_history_page())
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.stack.addWidget(self._build_video_page())
+        self._video_nav_index = self.nav.count() - 1
+        self.nav.currentRowChanged.connect(self._on_nav_changed)
         body_l.addWidget(self.stack, 1)
         root.addWidget(body, 1)
 
@@ -866,6 +875,161 @@ class MainWindow(QMainWindow):
         lay.addWidget(hint)
         return page
 
+    def _build_video_page(self) -> QWidget:
+        """Panel donde se ve el vídeo de la canción que está sonando."""
+        page = QWidget()
+        page.setObjectName("videoPage")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(16, 14, 16, 12)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        lbl = QLabel("Vídeo")
+        lbl.setObjectName("sectionTitle")
+        head.addWidget(lbl)
+        head.addStretch(1)
+        lbl_q = QLabel("Calidad:")
+        lbl_q.setObjectName("muted")
+        head.addWidget(lbl_q)
+        self.cmb_video_quality = QComboBox()
+        for key, text in VIDEO_QUALITIES:
+            self.cmb_video_quality.addItem(text, key)
+        wanted = str(self.cfg.get("video_quality", "auto")).lower()
+        idx = self.cmb_video_quality.findData(wanted)
+        if idx >= 0:
+            self.cmb_video_quality.setCurrentIndex(idx)
+        self.cmb_video_quality.setToolTip(
+            "Calidad del vídeo. YouTube solo sirve así hasta 720p (imagen y sonido en el mismo archivo)."
+        )
+        self.cmb_video_quality.currentIndexChanged.connect(self._on_video_quality_changed)
+        head.addWidget(self.cmb_video_quality)
+        self.btn_back_to_audio = QPushButton("♫  Solo audio")
+        self.btn_back_to_audio.setToolTip("Volver al modo audio (no se descarga vídeo)")
+        self.btn_back_to_audio.clicked.connect(lambda: self.set_video_mode(False))
+        head.addWidget(self.btn_back_to_audio)
+        lay.addLayout(head)
+
+        self.video_host = QFrame()
+        self.video_host.setObjectName("videoHost")
+        self.video_host.setMinimumHeight(260)
+        self.video_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.video_host.setAttribute(Qt.WA_NativeWindow, True)
+        lay.addWidget(self.video_host, 1)
+
+        self.lbl_video_hint = QLabel(
+            "El vídeo usa la misma cola y los mismos controles de la barra inferior. "
+            "Si no suena nada, reproduce algo desde Buscar, Cola o una playlist."
+        )
+        self.lbl_video_hint.setObjectName("muted")
+        self.lbl_video_hint.setWordWrap(True)
+        lay.addWidget(self.lbl_video_hint)
+        return page
+
+    # ---------------------------------------------------------- modo vídeo
+    def _video_height(self) -> int:
+        """Altura máxima pedida en el desplegable de calidad (0 = la mejor progresiva)."""
+        try:
+            return int(self.cmb_video_quality.currentData())
+        except (TypeError, ValueError):
+            return 0
+
+    def _attach_video_output(self) -> None:
+        if self.player is None:
+            return
+        try:
+            self.video_host.setAttribute(Qt.WA_NativeWindow, True)
+            self.player.set_video_output(int(self.video_host.winId()))
+            self.player.set_video(True)
+        except Exception as exc:  # noqa: BLE001
+            log_event("video output: " + repr(exc))
+
+    def _detach_video_output(self) -> None:
+        if self.player is None:
+            return
+        self.player.set_video(False)
+        try:
+            self.player.set_video_output(0)
+        except Exception:
+            pass
+
+    def on_toggle_video(self) -> None:
+        self.set_video_mode(not self.video_mode)
+
+    def set_video_mode(self, on: bool) -> None:
+        """Cambia entre audio (solo sonido) y vídeo, reiniciando la canción en el mismo punto."""
+        on = bool(on)
+        if on == self.video_mode:
+            self.btn_video.setChecked(on)
+            return
+        position = 0
+        try:
+            if self.player is not None and self.current is not None:
+                position = self.player.get_time()
+        except Exception:
+            position = 0
+        self.video_mode = on
+        self.cfg["video_mode"] = on
+        if self._persist:
+            save_config(self.cfg)
+        self.btn_video.setChecked(on)
+        if on:
+            if self.nav.currentRow() != self._video_nav_index:
+                self._page_before_video = self.nav.currentRow()
+            self.nav.setCurrentRow(self._video_nav_index)
+            self._attach_video_output()
+            self._status("Modo vídeo: se verá la imagen de lo que suena.")
+        else:
+            self._detach_video_output()
+            back = self._page_before_video
+            if not (0 <= back < self.nav.count()) or back == self._video_nav_index:
+                back = 0
+            self.nav.setCurrentRow(back)
+            self._status("Modo audio: solo sonido.")
+        if self.current is not None:
+            self._replay_current_at(position)
+
+    def _replay_current_at(self, position_ms: int = 0) -> None:
+        """Reinicia la canción actual en el modo activo y la deja en el mismo punto."""
+        song = self.current
+        if song is None or self.player is None:
+            return
+        try:
+            start = max(0, int(position_ms or 0))
+            self.play_song(song, add_to_queue=False, start_ms=start)
+        except Exception as exc:  # noqa: BLE001
+            log_event("replay mode: " + repr(exc))
+
+    def _on_nav_changed(self, row: int) -> None:
+        """Navegación lateral: entrar en «Vídeo» activa el modo vídeo.
+
+        Salir de la página Vídeo no lo desactiva: el botón 🎬 (o «Solo audio»)
+        es quien decide, y mientras tanto el vídeo sigue sonando aunque estés
+        mirando otra página.
+        """
+        if row < 0:
+            return
+        self.stack.setCurrentIndex(row)
+        if row == self._video_nav_index:
+            if not self.video_mode:
+                self._page_before_video = self._last_nav_row
+                self.set_video_mode(True)
+            return
+        self._page_before_video = row
+        self._last_nav_row = row
+
+    def _on_video_quality_changed(self, _index) -> None:
+        self.cfg["video_quality"] = str(self.cmb_video_quality.currentData() or "auto")
+        if self._persist:
+            save_config(self.cfg)
+        if self.video_mode and self.current is not None:
+            position = 0
+            try:
+                position = self.player.get_time() if self.player is not None else 0
+            except Exception:
+                position = 0
+            self._status("Cambiando la calidad del vídeo…")
+            self._replay_current_at(position)
+
     def _build_player_bar(self) -> QWidget:
         bar = QWidget()
         bar.setObjectName("playerBar")
@@ -936,6 +1100,14 @@ class MainWindow(QMainWindow):
         self.btn_mini.setToolTip("Mini-reproductor flotante")
         self.btn_mini.clicked.connect(self.on_toggle_mini_player)
         controls.addWidget(self.btn_mini)
+        controls.addSpacing(10)
+        self.btn_video = QPushButton("🎬")
+        self.btn_video.setObjectName("iconButton")
+        self.btn_video.setCheckable(True)
+        self.btn_video.setToolTip("Ver el vídeo (activado) o solo escuchar el audio")
+        self.btn_video.setChecked(self.video_mode)
+        self.btn_video.clicked.connect(self.on_toggle_video)
+        controls.addWidget(self.btn_video)
         controls.addStretch(1)
         center.addLayout(controls)
 
@@ -2085,7 +2257,7 @@ class MainWindow(QMainWindow):
         self._notify("Descargas terminadas", summary)
 
     # ------------------------------------------------------------- reproducción
-    def play_song(self, song: Song, add_to_queue: bool = True) -> None:
+    def play_song(self, song: Song, add_to_queue: bool = True, start_ms: int = 0) -> None:
         if add_to_queue:
             self.queue.append(song)
             self.queue_index = len(self.queue) - 1
@@ -2103,9 +2275,15 @@ class MainWindow(QMainWindow):
         self._play_token += 1
         self._end_handled = False
         self._awaiting_start = True
+        self._resume_after_play = 0
         self._set_now_playing(song)
         self._set_seek_range(song.duration * 1000 if song.duration else 0)
         self._set_play_icon(False)
+        if self.video_mode:
+            if self.nav.currentRow() != self._video_nav_index:
+                self._page_before_video = self.nav.currentRow()
+                self.nav.setCurrentRow(self._video_nav_index)
+            self._attach_video_output()
         if song.is_local:
             if not os.path.isfile(song.local_path):
                 self._awaiting_start = False
@@ -2113,7 +2291,9 @@ class MainWindow(QMainWindow):
                 self._warn("Archivo no encontrado", f"No se encontró:\n{song.local_path}")
                 return
             try:
-                self.player.play_file(song.local_path)
+                self.player.play_file(
+                    song.local_path, video=self.video_mode, start_ms=start_ms
+                )
             except Exception as exc:  # noqa: BLE001
                 self._awaiting_start = False
                 self._end_handled = True
@@ -2124,10 +2304,11 @@ class MainWindow(QMainWindow):
             self._record_history(song)
             self._notify_track(song)
             return
-        cached = self._cached_file_for(song.id)
+        # La caché guarda solo audio: en modo vídeo se ignora.
+        cached = "" if self.video_mode else self._cached_file_for(song.id)
         if cached:
             try:
-                self.player.play_file(cached)
+                self.player.play_file(cached, video=self.video_mode, start_ms=start_ms)
             except Exception:
                 cached = ""
             if cached:
@@ -2138,27 +2319,41 @@ class MainWindow(QMainWindow):
                 return
         self._stream_attempts = 0
         self.lbl_now_title.setText(f"{song.title}  ·  cargando…")
-        self._status(f"Resolviendo audio de: {song.title}…")
-        self._start_stream_resolve(song)
+        modo = "vídeo" if self.video_mode else "audio"
+        self._status(f"Resolviendo {modo} de: {song.title}…")
+        self._start_stream_resolve(song, start_ms=start_ms)
 
     def _on_stream_ready(self, token: int, url: str, headers: dict) -> None:
         if token != self._play_token or self.current is None or self.player is None:
             return
         song = self.current
+        if self.video_mode:
+            self._attach_video_output()
+        resume = int(self._resume_after_play or 0)
+        self._resume_after_play = 0
         try:
-            self.player.play_url(url, headers)
+            self.player.play_url(url, headers, video=self.video_mode, start_ms=resume)
         except Exception as exc:  # noqa: BLE001
             self._awaiting_start = False
             self._end_handled = True
             self._warn("Reproducción", str(exc))
             return
+        if resume:
+            try:
+                self.player.set_time(resume)
+            except Exception:
+                pass
         self.lbl_now_title.setText(song.title)
         self._set_play_icon(True)
         ch = f" — {song.channel}" if song.channel else ""
-        self._status(f"Reproduciendo: {song.title}{ch}")
+        if self.video_mode:
+            self._status(f"Vídeo: {song.title}{ch}")
+        else:
+            self._status(f"Reproduciendo: {song.title}{ch}")
         self._record_history(song)
         self._notify_track(song)
-        self._cache_song_async(song)
+        if not self.video_mode:
+            self._cache_song_async(song)
 
     def _on_stream_error(self, token: int, message: str) -> None:
         if token != self._play_token:
@@ -2170,19 +2365,28 @@ class MainWindow(QMainWindow):
         log_event("stream_error: " + str(message))
         self._awaiting_start = False
         self._end_handled = True
+        self._resume_after_play = 0
         if self.current is not None:
             self.lbl_now_title.setText(self.current.title)
         self._set_play_icon(False)
         self._status("No se pudo reproducir la canción.")
         self._warn("No se pudo reproducir", message)
 
-    def _start_stream_resolve(self, song: Song) -> None:
+    def _start_stream_resolve(self, song: Song, start_ms: int = 0) -> None:
         token = self._play_token
         cfg = dict(self.cfg)
+        video = bool(self.video_mode)
+        height = self._video_height() if video else 0
+        try:
+            self._resume_after_play = max(0, int(start_ms or 0))
+        except (TypeError, ValueError):
+            self._resume_after_play = 0
 
         def worker() -> None:
             try:
-                url, headers = resolve_stream(song, cfg)
+                url, headers = resolve_stream(
+                    song, cfg, video=video, video_height=height
+                )
             except Exception as exc:  # noqa: BLE001
                 self.bridge.stream_error.emit(token, str(exc))
                 return
@@ -2209,6 +2413,7 @@ class MainWindow(QMainWindow):
         song = self.current
         if song is None:
             return
+        pending = int(self._resume_after_play or 0)
         self._stream_attempts += 1
         self._play_token += 1
         self._awaiting_start = True
@@ -2216,7 +2421,7 @@ class MainWindow(QMainWindow):
         self._set_play_icon(False)
         self.lbl_now_title.setText(f"{song.title}  ·  reintentando…")
         self._status("Reintentando abrir el audio…")
-        self._start_stream_resolve(song)
+        self._start_stream_resolve(song, start_ms=pending)
 
     # --------------------------------------------------- panel multimedia (SMTC)
     def _ensure_smtc(self):

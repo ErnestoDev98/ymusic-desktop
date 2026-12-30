@@ -56,6 +56,59 @@ def song(n: int = 1) -> Song:
     )
 
 
+class _FakePlayer:
+    """Sustituto de VlcPlayer para las pruebas del modo vídeo (sin abrir VLC)."""
+
+    def __init__(self, position: int = 0) -> None:
+        self.position = position
+        self.play_file_calls: list[tuple] = []
+        self.play_url_calls: list[tuple] = []
+        self.video_outputs: list[int] = []
+        self.video_flags: list[bool] = []
+
+    def play_file(self, path, video=None, start_ms=0):
+        self.play_file_calls.append((path, video, start_ms))
+
+    def play_url(self, url, headers=None, video=None, start_ms=0):
+        self.play_url_calls.append((url, video, start_ms))
+
+    def set_video_output(self, hwnd):
+        self.video_outputs.append(hwnd)
+
+    def set_video(self, enabled=True):
+        self.video_flags.append(bool(enabled))
+
+    def set_volume(self, volume):
+        pass
+
+    def set_time(self, ms):
+        self.position = int(ms)
+
+    def get_time(self):
+        return self.position
+
+    def get_length(self):
+        return 0
+
+    def is_playing(self):
+        return False
+
+    def is_paused(self):
+        return False
+
+    def has_ended(self):
+        return False
+
+    def has_error(self):
+        return False
+
+    def stop(self):
+        pass
+
+    def release(self):
+        pass
+
+
 # --------------------------------------------------------------------- ventana
 def test_main_window_opens(window):
     from ymusic_app import __version__
@@ -120,6 +173,101 @@ def test_load_more_button_hidden_when_nothing_more_to_load(window):
     window._last_search = {"mode": "playlist", "url": "https://youtu.be/list", "offset": 0}
     window._on_search_done([song(1)])
     assert window.btn_load_more.isHidden()
+
+
+def test_video_mode_switches_page_and_config(window):
+    window.nav.setCurrentRow(0)
+    window.set_video_mode(True)
+    assert window.video_mode is True
+    assert window.nav.currentRow() == window._video_nav_index
+    assert window.cfg["video_mode"] is True
+    assert window.btn_video.isChecked()
+    window.set_video_mode(False)
+    assert window.video_mode is False
+    assert window.nav.currentRow() == 0
+    assert window.btn_video.isChecked() is False
+
+
+def test_video_quality_is_saved(window):
+    idx = window.cmb_video_quality.findData("480")
+    window.cmb_video_quality.setCurrentIndex(idx)
+    assert window.cfg["video_quality"] == "480"
+    assert window._video_height() == 480
+    window.cmb_video_quality.setCurrentIndex(window.cmb_video_quality.findData("auto"))
+    assert window._video_height() == 0
+
+
+def test_video_mode_keeps_page_before_video(window):
+    window.nav.setCurrentRow(2)
+    window.on_toggle_video()
+    assert window.nav.currentRow() == window._video_nav_index
+    window.on_toggle_video()
+    assert window.nav.currentRow() == 2
+
+
+def test_video_nav_click_enables_video_mode(window):
+    """Pulsar «🎬 Vídeo» en la barra lateral enciende el modo vídeo."""
+    window.nav.setCurrentRow(1)
+    window.nav.setCurrentRow(window._video_nav_index)
+    assert window.video_mode is True
+    assert window.cfg["video_mode"] is True
+    assert window.btn_video.isChecked()
+    assert window.stack.currentIndex() == window._video_nav_index
+    # Salir de la página Vídeo no apaga el modo: el vídeo sigue sonando.
+    window.nav.setCurrentRow(2)
+    assert window.video_mode is True
+    assert window.stack.currentIndex() == 2
+    window.on_toggle_video()
+    assert window.video_mode is False
+    assert window.nav.currentRow() == 2
+
+
+def test_toggle_video_replays_current_song_at_same_position(window):
+    window.player = _FakePlayer(position=4200)
+    window.current = song(1)
+    calls = []
+    window.play_song = lambda s, add_to_queue=True, start_ms=0: calls.append(
+        (s.id, add_to_queue, start_ms)
+    )
+    window.set_video_mode(True)
+    assert window.video_mode is True
+    assert calls == [("vid0001", False, 4200)]
+    window.set_video_mode(False)
+    assert calls[-1] == ("vid0001", False, 4200)
+    assert len(calls) == 2
+
+
+def test_video_mode_plays_local_file_with_video_flag(window, tmp_path):
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"x")
+    local = Song(id="loc01", title="Clip local", local_path=str(path))
+    window.player = _FakePlayer()
+    window.set_video_mode(True)
+    window.play_song(local, add_to_queue=False, start_ms=5000)
+    assert window.player.play_file_calls == [(str(path), True, 5000)]
+    assert window.nav.currentRow() == window._video_nav_index
+
+
+def test_video_mode_ignores_audio_cache(window, tmp_path):
+    cached = tmp_path / "cache.m4a"
+    cached.write_bytes(b"x")
+    window.player = _FakePlayer()
+    window._cached_file_for = lambda song_id: str(cached)
+    resolved = []
+    window._start_stream_resolve = lambda s, start_ms=0: resolved.append((s.id, start_ms))
+    window.set_video_mode(True)
+    window.play_song(song(1), add_to_queue=False, start_ms=3000)
+    assert window.player.play_file_calls == []
+    assert resolved == [("vid0001", 3000)]
+
+
+def test_audio_mode_plays_cached_file_with_position(window, tmp_path):
+    cached = tmp_path / "cache.m4a"
+    cached.write_bytes(b"x")
+    window.player = _FakePlayer()
+    window._cached_file_for = lambda song_id: str(cached)
+    window.play_song(song(1), add_to_queue=False, start_ms=2500)
+    assert window.player.play_file_calls == [(str(cached), False, 2500)]
 
 
 def test_load_more_button_disabled_while_loading(window):
