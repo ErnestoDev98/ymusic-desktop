@@ -93,6 +93,44 @@ def test_filtering_search_does_not_show_downloaded(window):
     assert window.table_search.rowCount() == 1
 
 
+def test_load_more_button_lives_below_the_results(window):
+    """«Cargar más canciones» está al pie de la tabla, debajo de la última fila."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QApplication
+
+    window.resize(1100, 700)
+    window.show()
+    QApplication.processEvents()
+    window._last_search = {"mode": "query", "text": "x", "offset": 0}
+    window._on_search_done([song(1), song(2), song(3)])
+    QApplication.processEvents()
+
+    btn = window.btn_load_more
+    assert not btn.isHidden()
+    assert btn.isEnabled()
+    btn_top = btn.mapTo(window, QPoint(0, 0)).y()
+    table_bottom = window.table_search.mapTo(window, QPoint(0, window.table_search.height())).y()
+    assert btn_top >= table_bottom
+
+
+def test_load_more_button_hidden_when_nothing_more_to_load(window):
+    window._last_search = {"mode": "query", "text": "x", "offset": 0}
+    window._on_search_done([song(1)])
+    assert not window.btn_load_more.isHidden()
+    window._last_search = {"mode": "playlist", "url": "https://youtu.be/list", "offset": 0}
+    window._on_search_done([song(1)])
+    assert window.btn_load_more.isHidden()
+
+
+def test_load_more_button_disabled_while_loading(window):
+    window._last_search = {"mode": "query", "text": "x", "offset": 0}
+    window._on_search_done([song(1)])
+    window._loading_search = True
+    window._update_load_more_btn()
+    assert not window.btn_load_more.isEnabled()
+    assert "Cargando" in window.btn_load_more.text()
+
+
 # ----------------------------------------------------------------------- cola
 def test_queue_play_index_and_next(window):
     window.queue = [song(1), song(2), song(3)]

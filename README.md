@@ -6,7 +6,7 @@ Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con in
 
 ## Funciones
 
-- **Búsqueda en YouTube** sin navegador (título, canal, duración y miniaturas), con **orden** por relevancia o duración y **paginación** («Cargar más resultados»).
+- **Búsqueda en YouTube** sin navegador (título, canal, duración y miniaturas), con **orden** por relevancia o duración y **paginación**: al pie de la lista, debajo de la última canción, aparece **«⟳ Cargar más canciones»** (se oculta cuando ya no hay más).
 - **Filtros de resultados**: ocultar las ya descargadas o favoritas y filtrar por **duración mínima/máxima** en minutos (se recuerdan entre sesiones).
 - **Historial de búsquedas**: las últimas 20 búsquedas se sugieren automáticamente al escribir en el buscador.
 - **URL directa de video o de playlist de YouTube** (`watch?v=…`, `youtu.be/…`, Shorts, `playlist?list=…`): una playlist se carga completa (hasta 50 canciones) en los resultados.
@@ -46,7 +46,7 @@ Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con in
 
 ## Uso
 
-1. Busca por texto o pega una URL de video/playlist; ordena con el desplegable, filtra con **«Ocultar descargadas / favoritas»** y el rango de **duración** (min), y usa **Cargar más** para ampliar resultados.
+1. Busca por texto o pega una URL de video/playlist; ordena con el desplegable, filtra con **«Ocultar descargadas / favoritas»** y el rango de **duración** (min), y pulsa **Cargar más canciones** (al pie de la lista) para ampliar resultados.
 2. Selecciona y pulsa **Reproducir** o doble clic (si está descargada o en caché, suena desde disco).
 3. **Añadir a la cola**, **Añadir a playlist**, **★ Favorito**, **Descargar** (Ctrl/Shift para varias). Clic derecho: copiar enlace, abrir en YouTube, añadir a playlist.
 4. Barra inferior: ⏮ ▶/⏸ ⏭ 🔀 🔁/🔂, progreso y volumen.
@@ -77,7 +77,7 @@ python -m unittest discover -s tests -v
 python -m pytest tests/test_ui.py -q
 ```
 
-`tests/test_core.py` son las pruebas sin red de lógica y en vivo con VLC; `tests/test_ui.py` son 18 pruebas de interfaz con **pytest-qt** (búsqueda, filtros, cola, playlists, descargas, ajustes, temas y letra) que se ejecutan en modo `offscreen`, sin abrir ventanas.
+`tests/test_core.py` son las pruebas sin red de lógica y en vivo con VLC; `tests/test_ui.py` son 21 pruebas de interfaz con **pytest-qt** (búsqueda, filtros, cola, playlists, descargas, ajustes, temas y letra) que se ejecutan en modo `offscreen`, sin abrir ventanas.
 
 70 pruebas sin red: modelos, configuración, cola persistente, playlists, descargas, URL de video y playlist, orden/paginación, aleatorio/repetir, letras (texto y sincronizadas), ffmpeg, calidad de streaming, bitrate MP3, caché, fallback de cookies, reintento de streaming, teclas multimedia, descargas, inicio con Windows, historial y favoritos, errores de yt-dlp, filtros de resultados, comprobación de `cookies.txt`, autoactualización de yt-dlp, temporizador y desfase de letra, duración total, copia de seguridad ZIP, resumen de descargas, volumen por pasos, resaltado de la canción actual, historial de búsquedas, presets/bandas del ecualizador, lectura de audio local, MIME de canciones arrastradas y límite de descargas simultáneas, y reproducción real de un WAV con VLC.
 

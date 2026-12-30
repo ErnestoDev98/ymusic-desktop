@@ -553,10 +553,6 @@ class MainWindow(QMainWindow):
         self.cmb_sort.addItem("Duración ↓", "duration_desc")
         self.cmb_sort.currentIndexChanged.connect(self._on_sort_changed)
         head.addWidget(self.cmb_sort)
-        self.btn_load_more = QPushButton("Cargar más")
-        self.btn_load_more.setEnabled(False)
-        self.btn_load_more.clicked.connect(self.on_load_more)
-        head.addWidget(self.btn_load_more)
         lay.addLayout(head)
 
         filters = QHBoxLayout()
@@ -627,6 +623,19 @@ class MainWindow(QMainWindow):
         self.table_search.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table_search.customContextMenuRequested.connect(self._search_context_menu)
         lay.addWidget(self.table_search, 1)
+
+        # «Cargar más canciones» va al pie de la lista, debajo de la última canción cargada.
+        more_row = QHBoxLayout()
+        more_row.setContentsMargins(0, 2, 0, 0)
+        more_row.addStretch(1)
+        self.btn_load_more = QPushButton("⟳  Cargar más canciones")
+        self.btn_load_more.setEnabled(False)
+        self.btn_load_more.setVisible(False)
+        self.btn_load_more.setToolTip("Buscar 15 resultados más en YouTube")
+        self.btn_load_more.clicked.connect(self.on_load_more)
+        more_row.addWidget(self.btn_load_more)
+        more_row.addStretch(1)
+        lay.addLayout(more_row)
 
         hint = QLabel(
             "Doble clic para reproducir. Selecciona varias filas con Ctrl/Shift para descargar o añadir a una playlist."
@@ -1045,7 +1054,7 @@ class MainWindow(QMainWindow):
         st = self._last_search or {}
         self._loading_search = True
         self.btn_search.setEnabled(False)
-        self.btn_load_more.setEnabled(False)
+        self._update_load_more_btn()
         mode = st.get("mode", "query")
         if mode == "playlist":
             self._status("Leyendo playlist de YouTube…")
@@ -1096,6 +1105,14 @@ class MainWindow(QMainWindow):
         else:
             self._search_results = new_songs
         visible = self._refresh_search_table()
+        if append and new_songs:
+            new_ids = {s.id for s in new_songs}
+            for row, song in enumerate(visible):
+                if song.id in new_ids:
+                    item = self.table_search.item(row, 0)
+                    if item is not None:
+                        self.table_search.scrollToItem(item, QAbstractItemView.PositionAtTop)
+                    break
         mode = (self._last_search or {}).get("mode")
         hidden = len(self._search_results) - len(visible)
         hidden_txt = f" ({hidden} oculta(s) por los filtros)" if hidden else ""
@@ -1112,10 +1129,18 @@ class MainWindow(QMainWindow):
                 )
         else:
             self._status("Sin resultados.")
-        self.btn_load_more.setEnabled(
-            bool(mode == "query" and new_songs and len(self._search_results) < 100)
-        )
+        self._update_load_more_btn()
         self._request_thumbs(visible)
+
+    def _update_load_more_btn(self) -> None:
+        """Muestra «Cargar más canciones» al pie de la lista solo si quedan resultados por pedir."""
+        mode = (self._last_search or {}).get("mode")
+        can = bool(mode == "query" and self._search_results and len(self._search_results) < 100)
+        self.btn_load_more.setVisible(can)
+        self.btn_load_more.setEnabled(bool(can and not self._loading_search))
+        self.btn_load_more.setText(
+            "Cargando…" if (can and self._loading_search) else "⟳  Cargar más canciones"
+        )
 
     def _refresh_search_table(self) -> list[Song]:
         """Vuelve a pintar los resultados aplicando los filtros activos."""
@@ -1166,6 +1191,7 @@ class MainWindow(QMainWindow):
     def _on_search_error(self, message: str) -> None:
         self._loading_search = False
         self.btn_search.setEnabled(True)
+        self._update_load_more_btn()
         log_event("search_error: " + message)
         self._status("Error en la búsqueda.")
         self._warn("Búsqueda", message)
