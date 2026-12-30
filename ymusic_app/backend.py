@@ -1200,7 +1200,7 @@ def update_ytdlp() -> tuple[bool, str]:
 # Actualizaciones de la propia aplicación (GitHub Releases)
 # ---------------------------------------------------------------------------
 
-APP_REPO = "ErnestoDev98/ymusic-desktop"
+APP_REPO = "ErnestoDev98/ymusic-destkop"
 APP_RELEASES_URL = f"https://api.github.com/repos/{APP_REPO}/releases/latest"
 
 
