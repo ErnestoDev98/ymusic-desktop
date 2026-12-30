@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import zipfile
@@ -87,6 +88,9 @@ def default_config() -> dict:
         "equalizer_bands": [],  # 10 valores -20..20 cuando el preset es custom
         "max_concurrent_downloads": 1,  # 1..3
         "search_history": [],  # últimas búsquedas (más reciente primero)
+        "keep_partial_downloads": True,  # conservar .part para reanudar
+        "accent_color": "",  # color de acento personalizado (#rrggbb) o vacío
+        "font_size_pt": 10,  # tamaño de fuente de la interfaz (8..16)
     }
 
 
@@ -158,6 +162,15 @@ def load_config() -> dict:
         cfg["search_history"] = [str(x) for x in history if str(x).strip()][:SEARCH_HISTORY_LIMIT]
     else:
         cfg["search_history"] = []
+    cfg["keep_partial_downloads"] = bool(cfg.get("keep_partial_downloads", True))
+    accent = str(cfg.get("accent_color") or "").strip()
+    if accent and not re.fullmatch(r"#[0-9a-fA-F]{6}", accent):
+        accent = ""
+    cfg["accent_color"] = accent.lower()
+    try:
+        cfg["font_size_pt"] = max(8, min(16, int(cfg.get("font_size_pt", 10))))
+    except (TypeError, ValueError):
+        cfg["font_size_pt"] = 10
     cfg["start_with_windows"] = bool(cfg.get("start_with_windows", False))
     cfg["shuffle"] = bool(cfg.get("shuffle", False))
     cfg["close_to_tray"] = bool(cfg.get("close_to_tray", True))

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 
@@ -43,13 +45,59 @@ PALETTES = {
 }
 
 
-def palette(theme: str) -> dict:
-    return PALETTES.get(theme, PALETTES["dark"])
+def _mix(color_a: QColor, color_b: QColor, amount: float) -> QColor:
+    """Mezcla dos colores (amount=0 → color_a, amount=1 → color_b)."""
+    out = QColor()
+    out.setRedF(color_a.redF() * (1 - amount) + color_b.redF() * amount)
+    out.setGreenF(color_a.greenF() * (1 - amount) + color_b.greenF() * amount)
+    out.setBlueF(color_a.blueF() * (1 - amount) + color_b.blueF() * amount)
+    return out
 
 
-def build_qss(theme: str) -> str:
-    c = palette(theme)
-    return f"""
+def accent_tokens(theme: str, accent: str = "") -> dict:
+    """Deriva hover, selección y texto legible a partir de un color de acento."""
+    base = PALETTES.get(theme, PALETTES["dark"])
+    tokens = dict(base)
+    if not accent or not QColor(accent).isValid():
+        return tokens
+    col = QColor(accent)
+    tokens["accent"] = col.name()
+    tokens["accent_hover"] = (
+        col.lighter(118) if col.lightness() < 140 else col.darker(115)
+    ).name()
+    bg = QColor(base["bg"])
+    tokens["selection"] = _mix(bg, col, 0.30).name()
+    tokens["selection_text"] = base["text"]
+    tokens["accent_text"] = "#101010" if col.lightness() > 170 else "#ffffff"
+    return tokens
+
+
+def palette(theme: str, accent: str = "") -> dict:
+    return accent_tokens(theme, accent)
+
+
+def _scale_font_sizes(qss: str, font_pt: int) -> str:
+    """Reescala todos los ``font-size: Npt`` del QSS respecto al tamaño base (10 pt)."""
+    try:
+        factor = max(0.7, min(2.0, float(font_pt) / 10.0))
+    except (TypeError, ValueError):
+        factor = 1.0
+    if abs(factor - 1.0) < 0.01:
+        return qss
+
+    def repl(match: "re.Match") -> str:
+        try:
+            value = float(match.group(1)) * factor
+        except ValueError:
+            return match.group(0)
+        return f"font-size: {max(6.0, round(value, 1)):g}pt"
+
+    return re.sub(r"font-size:\s*(\d+(?:\.\d+)?)pt", repl, qss)
+
+
+def build_qss(theme: str, accent: str = "", font_pt: int = 10) -> str:
+    c = palette(theme, accent)
+    return _scale_font_sizes(f"""
 * {{
     font-family: "Segoe UI", "Segoe UI Variable", Arial;
     font-size: 10pt;
@@ -271,7 +319,7 @@ QStatusBar {{
 }}
 QStatusBar::item {{ border: none; }}
 QTabBar::tab {{ background: transparent; padding: 8px 14px; }}
-"""
+""", font_pt)
 
 
 def build_app_icon() -> QIcon:

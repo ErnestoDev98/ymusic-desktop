@@ -824,20 +824,84 @@ def resolve_stream(song: Song, config: dict | None = None) -> tuple[str, dict]:
     return str(direct), dict(headers)
 
 
-def _cleanup_partial(song_id: str, dest_dir: str) -> None:
-    """Borra archivos temporales de una descarga cancelada."""
+PARTIAL_SUFFIXES = (".part", ".ytdl", ".temp", ".part-frag")
+THUMB_SUFFIXES = (".jpg", ".webp", ".png", ".jpeg")
+
+
+def _cleanup_partial(song_id: str, dest_dir: str, keep_partial: bool = False) -> None:
+    """Limpia los temporales de una descarga cancelada.
+
+    Con ``keep_partial`` se conserva el ``.part`` (y su ``.ytdl``) para poder
+    reanudar la descarga más tarde; solo se borran las miniaturas descargadas.
+    """
     try:
         for name in os.listdir(dest_dir):
             if f"[{song_id}]" not in name:
                 continue
             low = name.lower()
-            if low.endswith((".part", ".ytdl", ".temp", ".jpg", ".webp", ".png")) or ".part-frag" in low:
-                try:
-                    os.remove(os.path.join(dest_dir, name))
-                except OSError:
-                    pass
+            is_image = low.endswith(THUMB_SUFFIXES)
+            is_partial = low.endswith(PARTIAL_SUFFIXES) or ".part-frag" in low
+            if keep_partial and not is_image:
+                continue
+            if not (is_image or is_partial):
+                continue
+            try:
+                os.remove(os.path.join(dest_dir, name))
+            except OSError:
+                pass
     except OSError:
         pass
+
+
+def partial_file_for(song_id: str, dest_dir: str) -> str:
+    """Devuelve la ruta del ``.part`` de una canción si quedó a medias."""
+    try:
+        for name in os.listdir(dest_dir):
+            if f"[{song_id}]" in name and name.lower().endswith(".part"):
+                return os.path.join(dest_dir, name)
+    except OSError:
+        pass
+    return ""
+
+
+def partial_size_mb(song_id: str, dest_dir: str) -> float:
+    """Tamaño en MB de la descarga parcial conservada (0 si no hay)."""
+    path = partial_file_for(song_id, dest_dir)
+    if not path:
+        return 0.0
+    try:
+        return round(os.path.getsize(path) / (1024 * 1024), 1)
+    except OSError:
+        return 0.0
+
+
+def discard_partial(song_id: str, dest_dir: str) -> bool:
+    """Borra la descarga parcial de una canción. Devuelve True si borró algo."""
+    if not partial_file_for(song_id, dest_dir):
+        return False
+    _cleanup_partial(song_id, dest_dir, keep_partial=False)
+    return True
+
+
+def prune_partial_files(dest_dir: str, max_age_days: int = 7) -> int:
+    """Borra los ``.part`` huérfanos con más de ``max_age_days`` días."""
+    removed = 0
+    try:
+        limit = time.time() - max_age_days * 86400
+        for name in os.listdir(dest_dir):
+            low = name.lower()
+            if not (low.endswith(PARTIAL_SUFFIXES) or ".part-frag" in low):
+                continue
+            path = os.path.join(dest_dir, name)
+            try:
+                if os.path.getmtime(path) < limit:
+                    os.remove(path)
+                    removed += 1
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return removed
 
 
 def download_audio(
@@ -847,8 +911,13 @@ def download_audio(
     progress_cb=None,
     cancel_event=None,
     pause_event=None,
+    keep_partial: bool = True,
 ) -> str:
-    """Descarga el audio (MP3 con carátula o m4a/webm) y devuelve la ruta del archivo."""
+    """Descarga el audio (MP3 con carátula o m4a/webm) y devuelve la ruta del archivo.
+
+    Si se cancela y ``keep_partial`` es True, el ``.part`` se conserva para
+    reanudar la descarga en el siguiente intento.
+    """
     _require_ytdlp()
     os.makedirs(dest_dir, exist_ok=True)
     url = song.url or f"https://www.youtube.com/watch?v={song.id}"
@@ -896,7 +965,9 @@ def download_audio(
                 "outtmpl": os.path.join(dest_dir, "%(title)s [%(id)s].%(ext)s"),
                 "windowsfilenames": True,
                 "progress_hooks": [hook],
-                "overwrites": True,
+                # No forzar sobreescritura: así yt-dlp reanuda el .part pendiente.
+                "overwrites": False,
+                "continuedl": True,
             }
         )
         if use_mp3:
@@ -930,11 +1001,11 @@ def download_audio(
             last_exc = None
             break
         except DownloadCancelled:
-            _cleanup_partial(song.id, dest_dir)
+            _cleanup_partial(song.id, dest_dir, keep_partial=keep_partial)
             raise
         except Exception as exc:  # noqa: BLE001
             if (cancel_event is not None and cancel_event.is_set()) or "DownloadCancelled" in repr(exc):
-                _cleanup_partial(song.id, dest_dir)
+                _cleanup_partial(song.id, dest_dir, keep_partial=keep_partial)
                 raise DownloadCancelled("Descarga cancelada") from exc
             last_exc = exc
             if _is_antibot_error(exc):
@@ -1123,6 +1194,112 @@ def update_ytdlp() -> tuple[bool, str]:
             )
     log_event("update_ytdlp falló: " + " ".join(last_output.split()))
     return False, "No se pudo actualizar yt-dlp:\n" + (last_output or "error desconocido")
+
+
+# ---------------------------------------------------------------------------
+# Actualizaciones de la propia aplicación (GitHub Releases)
+# ---------------------------------------------------------------------------
+
+APP_REPO = "ErnestoDev98/ymusic-desktop"
+APP_RELEASES_URL = f"https://api.github.com/repos/{APP_REPO}/releases/latest"
+
+
+def parse_version(text: str) -> tuple[int, ...]:
+    """Convierte "v0.8.0" o "0.8" en (0, 8, 0) para comparar versiones."""
+    nums: list[int] = []
+    for part in re.findall(r"\d+", str(text or "")):
+        try:
+            nums.append(int(part))
+        except ValueError:
+            nums.append(0)
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums[:3])
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    """True si la versión remota es más reciente que la local."""
+    return parse_version(latest) > parse_version(current)
+
+
+def check_app_update(timeout: float = 8.0) -> dict:
+    """Consulta la última release de GitHub.
+
+    Devuelve {'ok', 'version', 'url', 'page', 'notes', 'available', 'error'}.
+    """
+    result = {
+        "ok": False,
+        "version": "",
+        "url": "",
+        "page": "",
+        "notes": "",
+        "available": False,
+        "error": "",
+    }
+    try:
+        resp = requests.get(
+            APP_RELEASES_URL,
+            timeout=timeout,
+            headers={
+                "User-Agent": f"YMusicDesktop/{__version__}",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        result["error"] = f"No se pudo conectar con GitHub: {exc}"
+        return result
+    if resp.status_code == 404:
+        result["error"] = "El repositorio aún no tiene ninguna versión publicada."
+        return result
+    if resp.status_code == 403:
+        result["error"] = "GitHub limitó las peticiones. Inténtalo más tarde."
+        return result
+    if resp.status_code >= 400:
+        result["error"] = f"GitHub respondió con un error ({resp.status_code})."
+        return result
+    try:
+        data = resp.json()
+    except ValueError:
+        result["error"] = "GitHub devolvió una respuesta que no se pudo leer."
+        return result
+    tag = str(data.get("tag_name") or "").lstrip("vV")
+    result["version"] = tag
+    result["page"] = str(data.get("html_url") or "")
+    result["notes"] = str(data.get("body") or "")[:1500]
+    for asset in data.get("assets") or []:
+        name = str(asset.get("name") or "")
+        if name.lower().endswith((".exe", ".msi")):
+            result["url"] = str(asset.get("browser_download_url") or "")
+            break
+    result["available"] = is_newer_version(tag, __version__)
+    result["ok"] = True
+    return result
+
+
+def download_update(url: str, dest_path: str, progress_cb=None) -> str:
+    """Descarga el instalador de la nueva versión y devuelve su ruta."""
+    if not url:
+        raise YtMusicError("La última versión no tiene un instalador para descargar.")
+    os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
+    try:
+        with requests.get(url, stream=True, timeout=60) as resp:
+            resp.raise_for_status()
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            with open(dest_path, "wb") as fp:
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    fp.write(chunk)
+                    done += len(chunk)
+                    if progress_cb and total:
+                        progress_cb(min(99, int(done * 100 / total)))
+    except Exception as exc:  # noqa: BLE001
+        log_event("download_update error: " + repr(exc))
+        raise YtMusicError(f"No se pudo descargar la actualización: {exc}") from exc
+    if progress_cb:
+        progress_cb(100)
+    return dest_path
 
 
 # ---------------------------------------------------------------------------

@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import threading
 import time
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QProgressDialog,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -26,13 +29,17 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSlider,
+    QSpinBox,
     QVBoxLayout,
 )
 
+from . import __version__
 from .backend import (
     EQ_BAND_LABELS,
     EQ_PRESETS,
+    check_app_update,
     check_cookies_file,
+    download_update,
     eq_preset_bands,
     fetch_lyrics_data,
     update_ytdlp,
@@ -131,6 +138,31 @@ class SettingsDialog(QDialog):
         self.cmb_theme.setCurrentIndex(max(0, idx))
         form.addRow("Tema", self.cmb_theme)
 
+        self.spn_font = QSpinBox()
+        self.spn_font.setRange(8, 16)
+        self.spn_font.setSuffix(" pt")
+        try:
+            self.spn_font.setValue(int(self._config.get("font_size_pt", 10) or 10))
+        except (TypeError, ValueError):
+            self.spn_font.setValue(10)
+        self.spn_font.setToolTip("Tamaño de la fuente de la interfaz (8-16 pt)")
+        form.addRow("Tamaño de fuente", self.spn_font)
+
+        self._accent = str(self._config.get("accent_color") or "")
+        accent_row = QHBoxLayout()
+        self.btn_accent = QPushButton()
+        self.btn_accent.setMinimumWidth(120)
+        self.btn_accent.setToolTip("Elige el color de acento de la interfaz")
+        self.btn_accent.clicked.connect(self._pick_accent)
+        accent_row.addWidget(self.btn_accent)
+        self.btn_accent_reset = QPushButton("Predeterminado")
+        self.btn_accent_reset.setToolTip("Usar el color de acento del tema")
+        self.btn_accent_reset.clicked.connect(self._reset_accent)
+        accent_row.addWidget(self.btn_accent_reset)
+        accent_row.addStretch(1)
+        form.addRow("Color de acento", accent_row)
+        self._sync_accent_label()
+
         eq_row = QHBoxLayout()
         self.cmb_eq = QComboBox()
         for label, value in EQ_PRESETS:
@@ -176,6 +208,14 @@ class SettingsDialog(QDialog):
         self.chk_autoupdate.setChecked(bool(self._config.get("auto_update_ytdlp", True)))
         layout.addWidget(self.chk_autoupdate)
 
+        self.chk_keep_partial = QCheckBox(
+            "Conservar descargas a medias para reanudarlas (en vez de borrarlas)"
+        )
+        self.chk_keep_partial.setChecked(
+            bool(self._config.get("keep_partial_downloads", True))
+        )
+        layout.addWidget(self.chk_keep_partial)
+
         hint = QLabel(
             "Si YouTube muestra «Sign in to confirm you're not a bot», desactiva la VPN "
             "o usa cookies de tu navegador. Para Edge/Chrome, ciérralo antes de "
@@ -197,6 +237,16 @@ class SettingsDialog(QDialog):
         self.btn_update_ytdlp.clicked.connect(self._on_update_ytdlp)
         ytdlp_row.addWidget(self.btn_update_ytdlp)
         layout.addLayout(ytdlp_row)
+
+        app_row = QHBoxLayout()
+        lbl_app = QLabel(f"YMusic Desktop: v{__version__}")
+        lbl_app.setObjectName("muted")
+        app_row.addWidget(lbl_app, 1)
+        self.btn_check_update = QPushButton("Buscar actualizaciones")
+        self.btn_check_update.setToolTip("Comprobar si hay una versión nueva en GitHub")
+        self.btn_check_update.clicked.connect(self._on_check_update)
+        app_row.addWidget(self.btn_check_update)
+        layout.addLayout(app_row)
 
         data_row = QHBoxLayout()
         btn_log = QPushButton("Abrir registro")
@@ -236,6 +286,29 @@ class SettingsDialog(QDialog):
         is_file = self.cmb_cookies.currentData() == "file"
         self.edt_cookies.setEnabled(is_file)
         self.btn_browse_cookies.setEnabled(is_file)
+
+    def _sync_accent_label(self) -> None:
+        if self._accent:
+            self.btn_accent.setText(self._accent.upper())
+            self.btn_accent.setStyleSheet(
+                f"background-color: {self._accent}; color: #ffffff;"
+                " border: 1px solid #00000055; padding: 4px 10px;"
+            )
+        else:
+            self.btn_accent.setText("Del tema")
+            self.btn_accent.setStyleSheet("")
+
+    def _pick_accent(self) -> None:
+        current = QColor(self._accent or "#ff3b30")
+        color = QColorDialog.getColor(current, self, "Color de acento")
+        if not color.isValid():
+            return
+        self._accent = color.name().lower()
+        self._sync_accent_label()
+
+    def _reset_accent(self) -> None:
+        self._accent = ""
+        self._sync_accent_label()
 
     def _browse_cookies(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -296,6 +369,71 @@ class SettingsDialog(QDialog):
             QMessageBox.information(self, "yt-dlp", message)
         else:
             QMessageBox.warning(self, "yt-dlp", message)
+
+    def _on_check_update(self) -> None:
+        self.btn_check_update.setEnabled(False)
+        self.btn_check_update.setText("Buscando…")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            info = check_app_update()
+        finally:
+            QApplication.restoreOverrideCursor()
+            self.btn_check_update.setEnabled(True)
+            self.btn_check_update.setText("Buscar actualizaciones")
+        if not info.get("ok"):
+            QMessageBox.warning(
+                self, "Actualizaciones", info.get("error") or "No se pudo comprobar."
+            )
+            return
+        if not info.get("available"):
+            QMessageBox.information(
+                self,
+                "Actualizaciones",
+                f"Ya tienes la última versión (v{__version__})."
+                + (f"\nPublicada: v{info['version']}." if info.get("version") else ""),
+            )
+            return
+        notas = (info.get("notes") or "").strip()
+        texto = f"Hay una versión nueva: v{info['version']} (tienes v{__version__})."
+        if notas:
+            texto += "\n\n" + notas[:600]
+        if not info.get("url"):
+            texto += "\n\nAbriré la página de la release en el navegador."
+            QMessageBox.information(self, "Actualización disponible", texto)
+            if info.get("page"):
+                QDesktopServices.openUrl(QUrl(info["page"]))
+            return
+        texto += "\n\n¿Descargar el instalador ahora?"
+        if (
+            QMessageBox.question(
+                self, "Actualización disponible", texto, QMessageBox.Yes | QMessageBox.No
+            )
+            != QMessageBox.Yes
+        ):
+            if info.get("page"):
+                QDesktopServices.openUrl(QUrl(info["page"]))
+            return
+        nombre = os.path.basename(info["url"].split("?")[0]) or "YMusicDesktop-Setup.exe"
+        destino = os.path.join(tempfile.gettempdir(), nombre)
+        dlg = QProgressDialog("Descargando la actualización…", "", 0, 100, self)
+        dlg.setWindowTitle("Actualización")
+        dlg.setCancelButton(None)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.show()
+        try:
+            download_update(info["url"], destino, lambda pct: dlg.setValue(int(pct)))
+        except Exception as exc:  # noqa: BLE001
+            dlg.close()
+            QMessageBox.warning(self, "Actualizaciones", str(exc))
+            return
+        dlg.setValue(100)
+        dlg.close()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(destino))
+        QMessageBox.information(
+            self,
+            "Actualización",
+            "Instalador descargado en:\n" + destino + "\n\nSe ha abierto para instalarlo.",
+        )
 
     def _export_backup(self) -> None:
         default_name = "ymusic-backup-" + time.strftime("%Y%m%d") + ".zip"
@@ -377,6 +515,9 @@ class SettingsDialog(QDialog):
         cfg["max_concurrent_downloads"] = int(self.cmb_parallel.currentData() or 1)
         cfg["stream_quality"] = self.cmb_quality.currentData()
         cfg["theme"] = self.cmb_theme.currentData()
+        cfg["accent_color"] = self._accent
+        cfg["font_size_pt"] = int(self.spn_font.value())
+        cfg["keep_partial_downloads"] = bool(self.chk_keep_partial.isChecked())
         cfg["close_to_tray"] = bool(self.chk_tray.isChecked())
         cfg["start_with_windows"] = bool(self.chk_startup.isChecked())
         return cfg

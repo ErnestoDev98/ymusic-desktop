@@ -75,6 +75,8 @@ from .backend import (
     filter_songs,
     get_song_info,
     needs_ytdlp_update,
+    partial_size_mb,
+    prune_partial_files,
     read_local_audio,
     scan_audio_files,
     parse_youtube_playlist_url,
@@ -123,6 +125,23 @@ from .theme import build_app_icon, build_qss, build_state_icon, palette
 THUMB_W, THUMB_H = 48, 36
 
 
+def ui_style(cfg: dict) -> str:
+    """Construye el QSS segun tema, color de acento y tamano de fuente."""
+    try:
+        font_pt = int(cfg.get("font_size_pt", 10) or 10)
+    except (TypeError, ValueError):
+        font_pt = 10
+    return build_qss(
+        str(cfg.get("theme", "dark") or "dark"),
+        str(cfg.get("accent_color") or ""),
+        font_pt,
+    )
+
+
+def ui_palette(cfg: dict) -> dict:
+    return palette(str(cfg.get("theme", "dark") or "dark"), str(cfg.get("accent_color") or ""))
+
+
 def sleep_remaining(deadline: float, now: float | None = None) -> int:
     """Segundos que quedan del temporizador de apagado (0 si ya venció)."""
     try:
@@ -159,6 +178,7 @@ class Bridge(QObject):
     dl_cancelled = Signal(int)
     cache_saved = Signal(str, str, object)
     ytdlp_updated = Signal(bool, str)
+    smtc_button = Signal(str)
 
 
 @dataclass
@@ -329,8 +349,17 @@ class MainWindow(QMainWindow):
             self.queue = [Song.from_dict(d) for d in q_songs]
             self.queue_index = q_index if 0 <= q_index < len(self.queue) else -1
 
-        self.pal = palette(self.cfg.get("theme", "dark"))
+        self.pal = ui_palette(self.cfg)
         self._placeholder_thumb = self._make_placeholder_thumb()
+        if self._persist:
+            try:
+                removed = prune_partial_files(
+                    self.cfg.get("download_dir") or default_download_dir(), 7
+                )
+                if removed:
+                    log_event(f"Descargas parciales antiguas eliminadas: {removed}")
+            except Exception:
+                pass
 
         self.player: VlcPlayer | None = None
         try:
@@ -353,6 +382,9 @@ class MainWindow(QMainWindow):
         self.bridge.dl_cancelled.connect(self._on_dl_cancelled)
         self.bridge.cache_saved.connect(self._on_cache_saved)
         self.bridge.ytdlp_updated.connect(self._on_ytdlp_updated)
+        self.bridge.smtc_button.connect(self._on_smtc_button)
+        self._smtc = None
+        self._smtc_tried = False
 
         self._build_ui()
         self._refresh_playlists_ui()
@@ -1382,6 +1414,9 @@ class MainWindow(QMainWindow):
         if self.player is not None:
             self.player.stop()
         self.current = None
+        if self._smtc is not None and getattr(self._smtc, "available", False):
+            self._smtc.set_state(False, stopped=True)
+            self._smtc.set_track("", "", "", "")
         self.lbl_now_title.setText("Nada en reproducción")
         self.lbl_now_channel.setText("")
         self.lbl_art.setPixmap(QPixmap())
@@ -1836,6 +1871,7 @@ class MainWindow(QMainWindow):
                     cb,
                     cancel_event=task.cancel_event,
                     pause_event=task.pause_event,
+                    keep_partial=bool(cfg.get("keep_partial_downloads", True)),
                 )
             except DownloadCancelled:
                 self.bridge.dl_cancelled.emit(task.task_id)
@@ -1914,6 +1950,12 @@ class MainWindow(QMainWindow):
         self._dl_active.pop(task_id, None)
         if task is not None:
             task.status = "cancelled"
+            if bool(self.cfg.get("keep_partial_downloads", True)):
+                dest = self.cfg.get("download_dir") or default_download_dir()
+                mb = partial_size_mb(task.song.id, dest)
+                task.message = f"Parcial guardado ({mb} MB) · Reintentar para reanudar" if mb else "Cancelada"
+            else:
+                task.message = "Cancelada"
             self._update_dlq_task(task)
             self._status(f"Descarga cancelada: {task.song.title}")
         self._check_downloads_finished()
@@ -1959,12 +2001,18 @@ class MainWindow(QMainWindow):
         task.status = "queued"
         task.percent = 0
         task.error = ""
-        task.message = ""
         task.attempts = 0
         task.cancel_event.clear()
         task.pause_event.set()
+        dest = self.cfg.get("download_dir") or default_download_dir()
+        mb = partial_size_mb(task.song.id, dest) if bool(self.cfg.get("keep_partial_downloads", True)) else 0.0
+        if mb:
+            task.message = f"Reanudando desde {mb} MB"
+            self._status(f"Reanudando descarga ({mb} MB ya descargados): {task.song.title}")
+        else:
+            task.message = ""
+            self._status(f"Reintentando: {task.song.title}")
         self._update_dlq_task(task)
-        self._status(f"Reintentando: {task.song.title}")
         self._pump_downloads()
 
     def on_clear_finished_downloads(self) -> None:
@@ -2135,12 +2183,62 @@ class MainWindow(QMainWindow):
         self._status("Reintentando abrir el audio…")
         self._start_stream_resolve(song)
 
+    # --------------------------------------------------- panel multimedia (SMTC)
+    def _ensure_smtc(self):
+        """Crea el objeto SMTC la primera vez (necesita el HWND de la ventana)."""
+        if self._smtc is not None or self._smtc_tried:
+            return self._smtc
+        self._smtc_tried = True
+        if os.name != "nt":
+            return None
+        try:
+            from .smtc import WindowsSmtc, smtc_available
+
+            if not smtc_available():
+                return None
+            self._smtc = WindowsSmtc(int(self.winId()), self.bridge.smtc_button.emit)
+        except Exception:
+            self._smtc = None
+        return self._smtc
+
+    def _smtc_set_track(self, song: Song | None) -> None:
+        smtc = self._ensure_smtc()
+        if smtc is None or not getattr(smtc, "available", False):
+            return
+        if song is None:
+            smtc.set_track("", "", "", "")
+            return
+        smtc.set_track(
+            song.title or "",
+            song.channel or ("Archivo local" if song.is_local else ""),
+            "",
+            "" if song.is_local else (song.thumbnail or ""),
+        )
+
+    def _on_smtc_button(self, name: str) -> None:
+        """Botones del panel multimedia de Windows (play/pausa/siguiente/anterior)."""
+        if name == "next":
+            self.on_next_track()
+        elif name == "previous":
+            self.on_prev_track()
+        elif name == "stop":
+            self._stop_and_reset_player()
+        elif name in ("play", "pause"):
+            if self.player is None or self.current is None:
+                if name == "play":
+                    self.on_play_pause()
+                return
+            playing = self.player.is_playing()
+            if (name == "play" and not playing) or (name == "pause" and playing):
+                self.on_play_pause()
+
     def _set_now_playing(self, song: Song) -> None:
         self.lbl_now_title.setText(song.title)
         self.lbl_now_title.setToolTip(song.title)
         self.lbl_now_channel.setText(
             song.channel or ("Archivo local" if song.is_local else "")
         )
+        self._smtc_set_track(song)
         self._update_current_highlights()
         self._update_mini_player()
         art = self._art_cache.get(song.id)
@@ -2166,6 +2264,8 @@ class MainWindow(QMainWindow):
             return
         self.btn_play.setText(symbol)
         self._update_tray()
+        if self._smtc is not None and getattr(self._smtc, "available", False):
+            self._smtc.set_state(playing)
 
     def _fmt_ms(self, ms: int) -> str:
         secs = max(0, int(ms) // 1000)
@@ -2301,6 +2401,8 @@ class MainWindow(QMainWindow):
             if length > 0:
                 self.lbl_time_total.setText(self._fmt_ms(length))
             self._set_play_icon(playing)
+            if self._smtc is not None and getattr(self._smtc, "available", False):
+                self._smtc.set_timeline(int(cur_ms), int(length))
 
     # ------------------------------------------------------------- utilidades de cola
     def _persist_queue(self) -> None:
@@ -2672,6 +2774,12 @@ class MainWindow(QMainWindow):
             self.timer.stop()
         except Exception:
             pass
+        if self._smtc is not None:
+            try:
+                self._smtc.close()
+            except Exception:
+                pass
+            self._smtc = None
         self._save_state()
         if self.player is not None:
             try:
@@ -3208,10 +3316,10 @@ class MainWindow(QMainWindow):
 
     def _apply_theme(self, theme: str) -> None:
         self.cfg["theme"] = theme
-        self.pal = palette(theme)
+        self.pal = ui_palette(self.cfg)
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(build_qss(theme))
+            app.setStyleSheet(ui_style(self.cfg))
         self._placeholder_thumb = self._make_placeholder_thumb()
         try:
             self._update_shuffle_repeat_buttons()
@@ -3241,9 +3349,18 @@ class MainWindow(QMainWindow):
         if dlg.exec() != SettingsDialog.Accepted:
             return
         new_cfg = dlg.result_config()
-        old_theme = self.cfg.get("theme", "dark")
+        old_style = (
+            self.cfg.get("theme", "dark"),
+            self.cfg.get("accent_color", ""),
+            self.cfg.get("font_size_pt", 10),
+        )
         self.cfg.update(new_cfg)
-        if self.cfg.get("theme") != old_theme:
+        new_style = (
+            self.cfg.get("theme", "dark"),
+            self.cfg.get("accent_color", ""),
+            self.cfg.get("font_size_pt", 10),
+        )
+        if new_style != old_style:
             self._apply_theme(self.cfg["theme"])
         self._apply_equalizer()
         save_config(self.cfg)
@@ -3296,12 +3413,18 @@ class MainWindow(QMainWindow):
 
 
 def create_app(argv: list[str] | None = None):
+    try:
+        from .smtc import set_app_user_model_id
+
+        set_app_user_model_id()
+    except Exception:
+        pass
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName("YMusic Desktop")
     app.setStyle("Fusion")
     app.setWindowIcon(build_app_icon())
     cfg = load_config()
-    app.setStyleSheet(build_qss(cfg.get("theme", "dark")))
+    app.setStyleSheet(ui_style(cfg))
     win = MainWindow(cfg)
     app.setQuitOnLastWindowClosed(win.tray is None)
     geom = cfg.get("window_geometry")
@@ -3328,7 +3451,7 @@ def smoke_test() -> None:
     cfg = load_config()
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
-    app.setStyleSheet(build_qss(cfg.get("theme", "dark")))
+    app.setStyleSheet(ui_style(cfg))
     win = MainWindow(cfg, persist=False, enable_tray=False)
     win.show()
     app.processEvents()
