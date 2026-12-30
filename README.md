@@ -1,4 +1,4 @@
-# YMusic Desktop 0.9.0
+# YMusic Desktop 0.9.1
 
 Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con interfaz moderna en **PySide6 (Qt 6)**, extracción de audio con **yt-dlp**, reproducción con **VLC** y descargas en MP3.
 
@@ -29,7 +29,7 @@ Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con in
 - **Panel multimedia de Windows 11 (SMTC)**: título, artista, carátula, barra de tiempo y botones ⏯ ⏭ ⏮ en el overlay del sistema (el que sale con las teclas multimedia o en la pantalla de bloqueo). Requiere los paquetes `winrt-*` (van en `requirements.txt`); si faltan, la app sigue funcionando igual.
 - **Temporizador de apagado** (⏱ en la barra del reproductor): detener en 10/15/30/45/60/120 minutos, **al terminar la canción actual** o **al terminar la cola** (cierra la app).
 - **Mini-reproductor en la bandeja del sistema** e **inicio con Windows** minimizado (Ajustes).
-- **Ajustes**: **tamaño de fuente** (8–16 pt) y **color de acento** personalizable, **Buscar actualizaciones** contra las releases de GitHub, **copia de seguridad** (exportar/restaurar un ZIP con ajustes, playlists, favoritos, historial y cola), cookies de YouTube con **auto-fallback** (si YouTube pide anti-bot, reintenta con cookies de Edge/Chrome/Firefox) y **asistente de cookies** (guía paso a paso para exportar `cookies.txt` y comprobación del archivo), formato/bitrate/carpeta de descargas, caché, calidad de streaming, tema, bandeja, inicio con Windows, **autoactualización de yt-dlp cada 7 días** (desactivable), **Actualizar yt-dlp** manual, **Abrir registro** y carpeta de datos. El diálogo tiene **scroll** y se limita al alto de la pantalla, así que Guardar/Cancelar siempre quedan visibles.
+- **Ajustes**: **tamaño de fuente** (8–16 pt) y **color de acento** personalizable, **Buscar actualizaciones** contra las releases de GitHub, **copia de seguridad** (exportar/restaurar un ZIP con ajustes, playlists, favoritos, historial y cola), cookies de YouTube con **auto-fallback** (si YouTube pide anti-bot, reintenta con cookies de Edge/Chrome/Firefox) y **asistente de cookies** (guía paso a paso para exportar `cookies.txt` y comprobación del archivo), formato/bitrate/carpeta de descargas, caché, calidad de streaming, tema, bandeja, inicio con Windows, **autoactualización de yt-dlp cada 7 días** (desactivable), **Actualizar yt-dlp** manual, **Abrir registro** y carpeta de datos. El diálogo tiene **scroll** y se limita al alto de la pantalla, así que Guardar/Cancelar siempre quedan visibles. La descarga de la actualización se puede **cancelar** (botón Cancelar, Esc o cerrar la ventana): se detiene al momento, borra el archivo a medias y no vuelve a abrir el instalador ni a repetir el aviso.
 
 ## Requisitos
 
@@ -79,16 +79,16 @@ python -m unittest discover -s tests -v
 python -m pytest tests/test_ui.py -q
 ```
 
-`tests/test_core.py` son las pruebas sin red de lógica y en vivo con VLC; `tests/test_ui.py` son 29 pruebas de interfaz con **pytest-qt** (búsqueda, filtros, cola, playlists, descargas, ajustes, temas, letra y modo vídeo) que se ejecutan en modo `offscreen`, sin abrir ventanas.
+`tests/test_core.py` son las pruebas sin red de lógica y en vivo con VLC; `tests/test_ui.py` son 32 pruebas de interfaz con **pytest-qt** (búsqueda, filtros, cola, playlists, descargas, ajustes, temas, letra, modo vídeo y actualización) que se ejecutan en modo `offscreen`, sin abrir ventanas.
 
-79 pruebas sin red: modelos, configuración, cola persistente, playlists, descargas, URL de video y playlist, orden/paginación, aleatorio/repetir, letras (texto y sincronizadas), ffmpeg, calidad de streaming, bitrate MP3, caché, fallback de cookies, reintento de streaming, teclas multimedia, descargas, inicio con Windows, historial y favoritos, errores de yt-dlp, filtros de resultados, comprobación de `cookies.txt`, autoactualización de yt-dlp, temporizador y desfase de letra, duración total, copia de seguridad ZIP, resumen de descargas, volumen por pasos, resaltado de la canción actual, historial de búsquedas, presets/bandas del ecualizador, lectura de audio local, MIME de canciones arrastradas y límite de descargas simultáneas, **formato y opciones de entrada del modo vídeo**, y reproducción real de un WAV con VLC.
+82 pruebas sin red: modelos, configuración, cola persistente, playlists, descargas, URL de video y playlist, orden/paginación, aleatorio/repetir, letras (texto y sincronizadas), ffmpeg, calidad de streaming, bitrate MP3, caché, fallback de cookies, reintento de streaming, teclas multimedia, descargas, inicio con Windows, historial y favoritos, errores de yt-dlp, filtros de resultados, comprobación de `cookies.txt`, autoactualización de yt-dlp, temporizador y desfase de letra, duración total, copia de seguridad ZIP, resumen de descargas, volumen por pasos, resaltado de la canción actual, historial de búsquedas, presets/bandas del ecualizador, lectura de audio local, MIME de canciones arrastradas y límite de descargas simultáneas, **formato y opciones de entrada del modo vídeo**, **descarga y cancelación de la actualización**, y reproducción real de un WAV con VLC.
 
 Validado en vivo: búsqueda y paginación/orden real, playlist real, descarga a caché, streaming con VLC, MP3 con carátula, pausar/cancelar/reintentar descargas, ffmpeg bajo demanda, letras sincronizadas, favoritos/historial, exportar/importar JSON/M3U e instalador.
 
 ## Compilar
 
 - **App**: `build_exe.bat` → `dist\YMusicDesktop\YMusicDesktop.exe` (usa `YMusicDesktop.spec`, que excluye los módulos de Qt que no se usan: Quick, Qml, Pdf, OpenGL, Svg, Network, traducciones...).
-- **Instalador**: `build_installer.bat` → `installer_output\YMusicDesktop-Setup-0.9.0.exe`.
+- **Instalador**: `build_installer.bat` → `installer_output\YMusicDesktop-Setup-0.9.1.exe`.
 
 ## Limitaciones conocidas
 

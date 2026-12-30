@@ -1,6 +1,6 @@
 # YMusic Desktop — Lista de mejoras (backlog)
 
-Versión actual: **0.9.0** · Actualizado: 2026-12-30
+Versión actual: **0.9.1** · Actualizado: 2026-12-30
 
 Estados: `[ ]` pendiente · `[~]` en curso · `[x]` hecho
 Prioridad: **P1** (próxima tanda) · **P2** (media) · **P3** (cuando se pueda)
@@ -72,6 +72,7 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 - 0.8.0: panel multimedia de Windows (SMTC: título, artista, carátula, tiempo y botones en el overlay del sistema), reanudar descargas canceladas conservando el `.part` (ajuste + limpieza de parciales viejos), color de acento y tamaño de fuente configurables, «Buscar actualizaciones» contra GitHub Releases, instalador más ligero (se excluyen los módulos de Qt que no se usan) y pruebas de interfaz con pytest-qt.
 - 0.8.1: el diálogo de Ajustes ahora tiene scroll y se limita al alto de la pantalla, así los botones Guardar/Cancelar siempre quedan visibles; nueva prueba de interfaz que lo comprueba.
 - 0.9.0: «Cargar más canciones» al pie de la lista (se oculta si no hay más, con scroll a la primera canción nueva) y modo vídeo (página Vídeo, botón 🎬, calidad progresiva 360p/480p/720p o automática, «Solo audio» y reanudación en el mismo punto). 29 pruebas de interfaz y 79 de lógica.
+- 0.9.1: cancelar la descarga de la actualización (botón Cancelar, Esc o cerrar la ventana) la detiene de verdad, borra el archivo a medias y no vuelve a abrir el instalador ni repite el aviso; botón de comprobar bloqueado mientras busca/descarga. 32 pruebas de interfaz y 82 de lógica.
 
 ## Próxima tanda sugerida
 

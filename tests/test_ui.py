@@ -420,3 +420,156 @@ def test_download_task_defaults():
     assert task.status == "queued"
     assert task.pause_event.is_set()
     assert not task.cancel_event.is_set()
+
+
+# ------------------------------------------------------------------ actualización
+def test_update_progress_dialog_counts_cancel_and_close_as_cancel(qtbot):
+    from ymusic_app.dialogs import _UpdateProgressDialog
+
+    dlg = _UpdateProgressDialog(None)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    assert dlg.should_cancel() is False
+    dlg.cancel()  # botón Cancelar
+    assert dlg.should_cancel() is True
+
+    dlg2 = _UpdateProgressDialog(None)
+    qtbot.addWidget(dlg2)
+    dlg2.show()
+    dlg2.reject()  # Esc o la X
+    assert dlg2.should_cancel() is True
+
+    dlg3 = _UpdateProgressDialog(None)
+    qtbot.addWidget(dlg3)
+    dlg3.show()
+    dlg3.finish()  # descarga terminada bien: no es cancelación
+    assert dlg3.should_cancel() is False
+
+
+def test_cancelling_update_download_stops_and_does_not_reopen(qtbot, env, monkeypatch):
+    """Cancelar la descarga de la actualización no debe abrir nada más ni repetirse."""
+    from PySide6.QtWidgets import QApplication
+    from ymusic_app import dialogs
+    from ymusic_app.backend import DownloadCancelled
+
+    events = []
+    checks = []
+
+    class FakeMsgBox:
+        Yes = 1
+        No = 2
+        Ok = 3
+
+        @staticmethod
+        def question(parent, title, text, buttons=None):
+            events.append(("question", title))
+            return FakeMsgBox.Yes
+
+        @staticmethod
+        def information(parent, title, text):
+            events.append(("information", title, text.splitlines()[0]))
+            return FakeMsgBox.Ok
+
+        @staticmethod
+        def warning(parent, title, text):
+            events.append(("warning", title, text))
+            return FakeMsgBox.Ok
+
+    class FakeDesktop:
+        @staticmethod
+        def openUrl(url):
+            events.append(("openUrl", url.toString()))
+
+    def fake_check():
+        checks.append(1)
+        return {
+            "ok": True,
+            "version": "9.9.9",
+            "url": "https://example.invalid/YMusicDesktop-Setup-9.9.9.exe",
+            "page": "https://example.invalid/release",
+            "notes": "notas",
+            "available": True,
+            "error": "",
+        }
+
+    def fake_download(url, dest, progress_cb=None, cancel_cb=None):
+        progress_cb(10)
+        # El usuario pulsa Cancelar en el diálogo de progreso.
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, dialogs._UpdateProgressDialog):
+                w.cancel()
+        assert cancel_cb is not None and cancel_cb() is True
+        raise DownloadCancelled("cancelada")
+
+    dialog_settings = SettingsDialog(None, store.default_config())
+    qtbot.addWidget(dialog_settings)
+    monkeypatch.setattr(dialogs, "QMessageBox", FakeMsgBox)
+    monkeypatch.setattr(dialogs, "QDesktopServices", FakeDesktop)
+    monkeypatch.setattr(dialogs, "check_app_update", fake_check)
+    monkeypatch.setattr(dialogs, "download_update", fake_download)
+
+    dialog_settings._on_check_update()
+
+    assert [e[0] for e in events] == ["question"]  # no se abre el instalador ni más ventanas
+    assert len(checks) == 1
+    assert dialog_settings.btn_check_update.isEnabled()
+    assert dialog_settings.btn_check_update.text() == "Descarga cancelada"
+
+    # Un segundo intento (sin cancelar) sí descarga y abre el instalador una sola vez.
+    def fake_download_ok(url, dest, progress_cb=None, cancel_cb=None):
+        progress_cb(50)
+        progress_cb(100)
+        return dest
+
+    monkeypatch.setattr(dialogs, "download_update", fake_download_ok)
+    events.clear()
+    dialog_settings._on_check_update()
+    assert [e[0] for e in events] == ["question", "openUrl", "information"]
+    assert len(checks) == 2
+
+
+def test_check_update_ignores_reentrant_clicks(qtbot, env, monkeypatch):
+    """Mientras se busca/descarga no se puede lanzar otra comprobación encima."""
+    from ymusic_app import dialogs
+
+    calls = []
+
+    class FakeMsgBox:
+        Yes = 1
+        No = 2
+        Ok = 3
+
+        @staticmethod
+        def question(parent, title, text, buttons=None):
+            return FakeMsgBox.Yes
+
+        @staticmethod
+        def information(parent, title, text):
+            return FakeMsgBox.Ok
+
+        @staticmethod
+        def warning(parent, title, text):
+            return FakeMsgBox.Ok
+
+    class FakeDesktop:
+        @staticmethod
+        def openUrl(url):
+            pass
+
+    state = {"dlg": None}
+
+    def fake_check():
+        calls.append(1)
+        # Simula un segundo clic mientras la comprobación sigue en curso.
+        state["dlg"]._on_check_update()
+        return {"ok": True, "version": "0.0.1", "url": "", "page": "", "notes": "", "available": False, "error": ""}
+
+    dlg = SettingsDialog(None, store.default_config())
+    qtbot.addWidget(dlg)
+    state["dlg"] = dlg
+    monkeypatch.setattr(dialogs, "QMessageBox", FakeMsgBox)
+    monkeypatch.setattr(dialogs, "QDesktopServices", FakeDesktop)
+    monkeypatch.setattr(dialogs, "check_app_update", fake_check)
+    dlg._on_check_update()
+    assert len(calls) == 1
+    assert dlg.btn_check_update.isEnabled()

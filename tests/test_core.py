@@ -12,6 +12,7 @@ import wave
 
 from ymusic_app import backend, store
 from ymusic_app.backend import (
+    DownloadCancelled,
     YtMusicError,
     VlcPlayer,
     _cleanup_partial,
@@ -21,6 +22,7 @@ from ymusic_app.backend import (
     clean_track_title,
     discard_partial,
     download_audio,
+    download_update,
     ensure_ffmpeg,
     fetch_lyrics,
     fetch_lyrics_data,
@@ -1224,6 +1226,71 @@ class AppUpdateTests(unittest.TestCase):
             backend.requests.get = original
         self.assertFalse(info["ok"])
         self.assertIn("versión publicada", info["error"])
+
+    @staticmethod
+    def _fake_download(missing_cancel=False):
+        class Resp:
+            headers = {"Content-Length": "10"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, chunk_size=65536):
+                return iter([b"aaaaa", b"bbbbb"])
+
+        return lambda *a, **k: Resp()
+
+    def test_download_update_reports_progress(self):
+        original = backend.requests.get
+        backend.requests.get = self._fake_download()
+        seen = []
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = os.path.join(tmp, "setup.exe")
+                path = download_update("http://a/setup.exe", dest, lambda p: seen.append(p))
+                self.assertEqual(path, dest)
+                with open(dest, "rb") as fp:
+                    self.assertEqual(fp.read(), b"aaaaabbbbb")
+        finally:
+            backend.requests.get = original
+        self.assertEqual(seen, [50, 99, 100])
+
+    def test_download_update_cancel_removes_partial_file(self):
+        original = backend.requests.get
+        backend.requests.get = self._fake_download()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = os.path.join(tmp, "setup.exe")
+                checks = []
+
+                def cancel_cb():
+                    checks.append(1)
+                    return len(checks) >= 2
+
+                with self.assertRaises(DownloadCancelled):
+                    download_update("http://a/setup.exe", dest, cancel_cb=cancel_cb)
+                self.assertFalse(os.path.exists(dest))
+                self.assertGreaterEqual(len(checks), 2)
+        finally:
+            backend.requests.get = original
+
+    def test_download_update_cancel_before_first_chunk(self):
+        original = backend.requests.get
+        backend.requests.get = self._fake_download()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = os.path.join(tmp, "setup.exe")
+                with self.assertRaises(DownloadCancelled):
+                    download_update("http://a/setup.exe", dest, cancel_cb=lambda: True)
+                self.assertFalse(os.path.exists(dest))
+        finally:
+            backend.requests.get = original
 
 
 class ThemeCustomizationTests(unittest.TestCase):

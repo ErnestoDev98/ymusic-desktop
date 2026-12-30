@@ -40,6 +40,7 @@ from . import __version__
 from .backend import (
     EQ_BAND_LABELS,
     EQ_PRESETS,
+    DownloadCancelled,
     check_app_update,
     check_cookies_file,
     download_update,
@@ -57,6 +58,48 @@ COOKIE_MODES = [
     ("Cookies de Mozilla Firefox", "firefox"),
     ("Archivo cookies.txt", "file"),
 ]
+
+
+class _UpdateProgressDialog(QProgressDialog):
+    """Progreso de descarga de la actualización que se puede cancelar de verdad.
+
+    Además del botón «Cancelar», cerrar la ventana (X) o pulsar Esc también
+    cuentan como cancelación: así nunca queda una descarga terminando en
+    segundo plano que vuelva a abrir el instalador después.
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__("Descargando la actualización…", "Cancelar", 0, 100, parent)
+        self.setWindowTitle("Actualización")
+        self.setWindowModality(Qt.WindowModal)
+        self.setMinimumDuration(0)
+        self.user_cancelled = False
+        self._completed = False
+
+    def cancel(self) -> None:
+        self.user_cancelled = True
+        super().cancel()
+
+    def reject(self) -> None:
+        # Esc o la X pasan por aquí.
+        self.user_cancelled = True
+        super().reject()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (API de Qt)
+        if not self._completed:
+            self.user_cancelled = True
+        super().closeEvent(event)
+
+    def finish(self) -> None:
+        """Cierra el diálogo tras una descarga correcta (no cuenta como cancelar)."""
+        self._completed = True
+        self.setValue(100)
+        self.close()
+
+    def should_cancel(self) -> bool:
+        if self._completed:
+            return False
+        return bool(self.user_cancelled or self.wasCanceled())
 
 
 class SettingsDialog(QDialog):
@@ -409,20 +452,30 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "yt-dlp", message)
 
     def _on_check_update(self) -> None:
+        if getattr(self, "_update_busy", False):
+            return
+        self._update_busy = True
         self.btn_check_update.setEnabled(False)
         self.btn_check_update.setText("Buscando…")
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            info = check_app_update()
+            self._do_check_update()
         finally:
             QApplication.restoreOverrideCursor()
+            self._update_busy = False
             self.btn_check_update.setEnabled(True)
-            self.btn_check_update.setText("Buscar actualizaciones")
+            if self.btn_check_update.text() == "Buscando…":
+                self.btn_check_update.setText("Buscar actualizaciones")
+
+    def _do_check_update(self) -> None:
+        info = check_app_update()
         if not info.get("ok"):
+            self.btn_check_update.setText("Buscar actualizaciones")
             QMessageBox.warning(
                 self, "Actualizaciones", info.get("error") or "No se pudo comprobar."
             )
             return
+        self.btn_check_update.setText("Buscar actualizaciones")
         if not info.get("available"):
             QMessageBox.information(
                 self,
@@ -453,25 +506,41 @@ class SettingsDialog(QDialog):
             return
         nombre = os.path.basename(info["url"].split("?")[0]) or "YMusicDesktop-Setup.exe"
         destino = os.path.join(tempfile.gettempdir(), nombre)
-        dlg = QProgressDialog("Descargando la actualización…", "", 0, 100, self)
-        dlg.setWindowTitle("Actualización")
-        dlg.setCancelButton(None)
-        dlg.setWindowModality(Qt.WindowModal)
+        self.btn_check_update.setText("Descargando…")
+        dlg = _UpdateProgressDialog(self)
         dlg.show()
         try:
-            download_update(info["url"], destino, lambda pct: dlg.setValue(int(pct)))
+            download_update(
+                info["url"],
+                destino,
+                lambda pct: dlg.setValue(int(pct)),
+                cancel_cb=dlg.should_cancel,
+            )
+        except DownloadCancelled:
+            dlg.close()
+            log_event("Actualización: descarga cancelada por el usuario")
+            # Aviso discreto en el propio botón, sin abrir otra ventana.
+            self.btn_check_update.setText("Descarga cancelada")
+            QTimer.singleShot(4000, self._restore_check_button_text)
+            return
         except Exception as exc:  # noqa: BLE001
             dlg.close()
             QMessageBox.warning(self, "Actualizaciones", str(exc))
             return
-        dlg.setValue(100)
-        dlg.close()
+        dlg.finish()
         QDesktopServices.openUrl(QUrl.fromLocalFile(destino))
         QMessageBox.information(
             self,
             "Actualización",
             "Instalador descargado en:\n" + destino + "\n\nSe ha abierto para instalarlo.",
         )
+
+    def _restore_check_button_text(self) -> None:
+        """Devuelve el texto del botón tras el aviso temporal de «Descarga cancelada»."""
+        try:
+            self.btn_check_update.setText("Buscar actualizaciones")
+        except RuntimeError:
+            pass  # el diálogo ya se cerró
 
     def _export_backup(self) -> None:
         default_name = "ymusic-backup-" + time.strftime("%Y%m%d") + ".zip"

@@ -1322,8 +1322,13 @@ def check_app_update(timeout: float = 8.0) -> dict:
     return result
 
 
-def download_update(url: str, dest_path: str, progress_cb=None) -> str:
-    """Descarga el instalador de la nueva versión y devuelve su ruta."""
+def download_update(url: str, dest_path: str, progress_cb=None, cancel_cb=None) -> str:
+    """Descarga el instalador de la nueva versión y devuelve su ruta.
+
+    `cancel_cb` (opcional) se consulta entre bloques; si devuelve True se
+    cancela la descarga: se borra el archivo a medias y se lanza
+    `DownloadCancelled` (no es un error de red).
+    """
     if not url:
         raise YtMusicError("La última versión no tiene un instalador para descargar.")
     os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
@@ -1334,12 +1339,21 @@ def download_update(url: str, dest_path: str, progress_cb=None) -> str:
             done = 0
             with open(dest_path, "wb") as fp:
                 for chunk in resp.iter_content(chunk_size=65536):
+                    if cancel_cb and cancel_cb():
+                        raise DownloadCancelled("Descarga de la actualización cancelada.")
                     if not chunk:
                         continue
                     fp.write(chunk)
                     done += len(chunk)
                     if progress_cb and total:
                         progress_cb(min(99, int(done * 100 / total)))
+    except DownloadCancelled:
+        try:
+            os.remove(dest_path)
+        except OSError:
+            pass
+        log_event("download_update cancelado por el usuario")
+        raise
     except Exception as exc:  # noqa: BLE001
         log_event("download_update error: " + repr(exc))
         raise YtMusicError(f"No se pudo descargar la actualización: {exc}") from exc
