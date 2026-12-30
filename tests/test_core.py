@@ -10,22 +10,32 @@ import time
 import unittest
 import wave
 
-from ymusic_app import store
+from ymusic_app import backend, store
 from ymusic_app.backend import (
     YtMusicError,
     VlcPlayer,
+    _cleanup_partial,
     _parse_lrc,
     apply_cookies,
+    check_app_update,
     clean_track_title,
+    discard_partial,
+    download_audio,
     ensure_ffmpeg,
     fetch_lyrics,
     fetch_lyrics_data,
     ffmpeg_location,
     friendly_error,
+    is_newer_version,
+    parse_version,
     parse_youtube_url,
+    partial_file_for,
+    partial_size_mb,
+    prune_partial_files,
     ytdlp_version,
 )
 from ymusic_app.models import Song, format_duration
+from ymusic_app.theme import build_qss, palette
 
 
 class ModelTests(unittest.TestCase):
@@ -1090,6 +1100,144 @@ class M4Tests(unittest.TestCase):
         stub = SimpleNamespace()
         got = MainWindow._selected_songs_in(stub, List(items))
         self.assertEqual([s.id for s in got], ["a", "b"])
+
+
+class PartialDownloadTests(unittest.TestCase):
+    """M17: conservar el .part para reanudar descargas canceladas."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = self._tmp.name
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _touch(self, name, size=0):
+        path = os.path.join(self.dir, name)
+        with open(path, "wb") as fp:
+            fp.write(b"0" * size)
+        return path
+
+    def test_partial_file_and_size(self):
+        self.assertFalse(partial_file_for("abc", self.dir))
+        self._touch("Tema [abc].mp3.part", 2 * 1024 * 1024)
+        path = partial_file_for("abc", self.dir)
+        self.assertTrue(path.endswith(".part"))
+        self.assertAlmostEqual(partial_size_mb("abc", self.dir), 2.0, places=1)
+
+    def test_keep_partial_preserves_part_but_removes_thumb(self):
+        self._touch("Tema [abc].mp3.part", 10)
+        self._touch("Tema [abc].jpg", 10)
+        _cleanup_partial("abc", self.dir, keep_partial=True)
+        names = os.listdir(self.dir)
+        self.assertIn("Tema [abc].mp3.part", names)
+        self.assertNotIn("Tema [abc].jpg", names)
+
+    def test_discard_partial_removes_everything(self):
+        self._touch("Tema [xyz].mp3.part", 10)
+        self.assertTrue(discard_partial("xyz", self.dir))
+        self.assertEqual(os.listdir(self.dir), [])
+        self.assertFalse(discard_partial("xyz", self.dir))
+
+    def test_prune_partial_files_by_age(self):
+        old = self._touch("Viejo [aaa].mp3.part", 5)
+        new = self._touch("Nuevo [bbb].mp3.part", 5)
+        os.utime(old, (time.time() - 30 * 86400, time.time() - 30 * 86400))
+        removed = prune_partial_files(self.dir, 7)
+        self.assertEqual(removed, 1)
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(new))
+
+    def test_download_audio_keeps_partial_by_default(self):
+        import inspect
+
+        sig = inspect.signature(download_audio)
+        self.assertIn("keep_partial", sig.parameters)
+        self.assertTrue(sig.parameters["keep_partial"].default)
+
+
+class AppUpdateTests(unittest.TestCase):
+    """M22: comparación de versiones y consulta de la última release."""
+
+    def test_parse_version(self):
+        self.assertEqual(parse_version("v0.8.0"), (0, 8, 0))
+        self.assertEqual(parse_version("1.2"), (1, 2, 0))
+        self.assertEqual(parse_version(""), (0, 0, 0))
+
+    def test_is_newer_version(self):
+        self.assertTrue(is_newer_version("0.8.0", "0.7.0"))
+        self.assertTrue(is_newer_version("0.10.0", "0.9.9"))
+        self.assertFalse(is_newer_version("0.7.0", "0.7.0"))
+        self.assertFalse(is_newer_version("0.6.9", "0.7.0"))
+
+    def test_check_app_update_reads_release(self):
+        class Resp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "tag_name": "v9.9.9",
+                    "html_url": "https://github.com/x/y/releases/tag/v9.9.9",
+                    "body": "notas",
+                    "assets": [
+                        {"name": "leeme.txt", "browser_download_url": "http://a/txt"},
+                        {"name": "YMusicDesktop-Setup-9.9.9.exe",
+                         "browser_download_url": "http://a/setup.exe"},
+                    ],
+                }
+
+        original = backend.requests.get
+        backend.requests.get = lambda *a, **k: Resp()
+        try:
+            info = check_app_update()
+        finally:
+            backend.requests.get = original
+        self.assertTrue(info["ok"])
+        self.assertEqual(info["version"], "9.9.9")
+        self.assertTrue(info["available"])
+        self.assertEqual(info["url"], "http://a/setup.exe")
+
+    def test_check_app_update_handles_404(self):
+        class Resp:
+            status_code = 404
+
+        original = backend.requests.get
+        backend.requests.get = lambda *a, **k: Resp()
+        try:
+            info = check_app_update()
+        finally:
+            backend.requests.get = original
+        self.assertFalse(info["ok"])
+        self.assertIn("versión publicada", info["error"])
+
+
+class ThemeCustomizationTests(unittest.TestCase):
+    """M24: color de acento y tamaño de fuente configurables."""
+
+    def test_default_palette_unchanged(self):
+        self.assertEqual(palette("dark")["accent"], "#ff3b30")
+
+    def test_custom_accent_derives_tokens(self):
+        tokens = palette("dark", "#00aaff")
+        self.assertEqual(tokens["accent"], "#00aaff")
+        self.assertNotEqual(tokens["accent_hover"], "#00aaff")
+        self.assertEqual(tokens["accent_text"], "#ffffff")
+        self.assertTrue(tokens["selection"].startswith("#"))
+
+    def test_invalid_accent_falls_back_to_theme(self):
+        self.assertEqual(palette("dark", "no-es-color")["accent"], "#ff3b30")
+
+    def test_light_accent_gets_dark_text(self):
+        self.assertEqual(palette("dark", "#ffff00")["accent_text"], "#101010")
+
+    def test_qss_scales_font(self):
+        self.assertIn("font-size: 10pt", build_qss("dark"))
+        big = build_qss("dark", "", 20)
+        self.assertIn("font-size: 20pt", big)
+        self.assertIn("font-size: 28pt", big)  # 14pt del titulo * 2
+
+    def test_qss_includes_custom_accent(self):
+        self.assertIn("#00aaff", build_qss("dark", "#00aaff", 10))
 
 
 if __name__ == "__main__":

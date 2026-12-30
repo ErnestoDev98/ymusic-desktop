@@ -68,7 +68,8 @@ def accent_tokens(theme: str, accent: str = "") -> dict:
     bg = QColor(base["bg"])
     tokens["selection"] = _mix(bg, col, 0.30).name()
     tokens["selection_text"] = base["text"]
-    tokens["accent_text"] = "#101010" if col.lightness() > 170 else "#ffffff"
+    luminance = 0.299 * col.red() + 0.587 * col.green() + 0.114 * col.blue()
+    tokens["accent_text"] = "#101010" if luminance > 150 else "#ffffff"
     return tokens
 
 

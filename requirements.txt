@@ -1,6 +1,13 @@
-PySide6>=6.6
+PySide6-Essentials>=6.6
 yt-dlp>=2025.1.1
 python-vlc>=3.0
 requests>=2.31
 imageio-ffmpeg>=0.5
 mutagen>=1.45
+
+# Panel multimedia de Windows (SMTC). Opcional: si falta, la app sigue funcionando.
+winrt-runtime>=4.0; sys_platform == "win32"
+winrt-Windows.Foundation>=4.0; sys_platform == "win32"
+winrt-Windows.Media>=4.0; sys_platform == "win32"
+winrt-Windows.Media.Interop>=4.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=4.0; sys_platform == "win32"

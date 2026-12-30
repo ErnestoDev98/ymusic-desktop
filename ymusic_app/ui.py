@@ -75,6 +75,7 @@ from .backend import (
     filter_songs,
     get_song_info,
     needs_ytdlp_update,
+    partial_file_for,
     partial_size_mb,
     prune_partial_files,
     read_local_audio,
@@ -1952,8 +1953,13 @@ class MainWindow(QMainWindow):
             task.status = "cancelled"
             if bool(self.cfg.get("keep_partial_downloads", True)):
                 dest = self.cfg.get("download_dir") or default_download_dir()
-                mb = partial_size_mb(task.song.id, dest)
-                task.message = f"Parcial guardado ({mb} MB) · Reintentar para reanudar" if mb else "Cancelada"
+                if partial_file_for(task.song.id, dest):
+                    mb = partial_size_mb(task.song.id, dest)
+                    task.message = (
+                        f"Parcial guardado ({mb} MB) · Reintentar para reanudar"
+                    )
+                else:
+                    task.message = "Cancelada"
             else:
                 task.message = "Cancelada"
             self._update_dlq_task(task)
@@ -2005,8 +2011,11 @@ class MainWindow(QMainWindow):
         task.cancel_event.clear()
         task.pause_event.set()
         dest = self.cfg.get("download_dir") or default_download_dir()
-        mb = partial_size_mb(task.song.id, dest) if bool(self.cfg.get("keep_partial_downloads", True)) else 0.0
-        if mb:
+        has_partial = bool(self.cfg.get("keep_partial_downloads", True)) and bool(
+            partial_file_for(task.song.id, dest)
+        )
+        if has_partial:
+            mb = partial_size_mb(task.song.id, dest)
             task.message = f"Reanudando desde {mb} MB"
             self._status(f"Reanudando descarga ({mb} MB ya descargados): {task.song.title}")
         else:

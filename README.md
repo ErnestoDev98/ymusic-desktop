@@ -1,4 +1,4 @@
-# YMusic Desktop 0.7.0
+# YMusic Desktop 0.8.0
 
 Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con interfaz moderna en **PySide6 (Qt 6)**, extracción de audio con **yt-dlp**, reproducción con **VLC** y descargas en MP3.
 
@@ -21,19 +21,20 @@ Reproductor de música de YouTube para PC, al estilo de YMusic (Android), con in
 - **Favoritos e Historial**: marca con **★** y consulta las últimas 100 reproducidas; **Copiar enlace / Abrir en YouTube** desde el menú contextual. Selección múltiple con Ctrl/Shift para reproducir, añadir a la cola o quitar.
 - **Descargas**:
   - **MP3 con carátula y etiquetas**, bitrate 128/192/320 kbps, o **original m4a/webm**.
-  - **Cola de descargas** con progreso individual: pausar/reanudar, cancelar, reintentar, limpiar finalizadas y **reintento automático** (hasta 3 intentos). **1 a 3 descargas simultáneas** (ajuste). Al terminar toda la cola, **avisa con un resumen** (descargadas / con error / canceladas).
+  - **Cola de descargas** con progreso individual: pausar/reanudar, cancelar, reintentar, limpiar finalizadas y **reintento automático** (hasta 3 intentos). Al cancelar se **conserva el `.part`** (ajuste «Conservar descargas a medias») y al reintentar **continúa donde se quedó**; los parciales con más de 7 días se limpian solos. **1 a 3 descargas simultáneas** (ajuste). Al terminar toda la cola, **avisa con un resumen** (descargadas / con error / canceladas).
   - Canciones descargadas marcadas con **✔** y reproducción automática desde el archivo local.
   - **ffmpeg bajo demanda**: se instala solo la primera vez que descargues un MP3 (requiere Python/pip); no va incrustado en la app.
 - **Letra de la canción actual** (lrclib.net): sincronizada con la línea resaltada si hay tiempos; texto plano si no. Con **ajuste fino** (`−/+ 0.5 s` y `0 s`), **copiar letra** y **búsqueda manual** («artista - título») si lrclib no la encuentra.
+- **Panel multimedia de Windows 11 (SMTC)**: título, artista, carátula, barra de tiempo y botones ⏯ ⏭ ⏮ en el overlay del sistema (el que sale con las teclas multimedia o en la pantalla de bloqueo). Requiere los paquetes `winrt-*` (van en `requirements.txt`); si faltan, la app sigue funcionando igual.
 - **Temporizador de apagado** (⏱ en la barra del reproductor): detener en 10/15/30/45/60/120 minutos, **al terminar la canción actual** o **al terminar la cola** (cierra la app).
 - **Mini-reproductor en la bandeja del sistema** e **inicio con Windows** minimizado (Ajustes).
-- **Ajustes**: **copia de seguridad** (exportar/restaurar un ZIP con ajustes, playlists, favoritos, historial y cola), cookies de YouTube con **auto-fallback** (si YouTube pide anti-bot, reintenta con cookies de Edge/Chrome/Firefox) y **asistente de cookies** (guía paso a paso para exportar `cookies.txt` y comprobación del archivo), formato/bitrate/carpeta de descargas, caché, calidad de streaming, tema, bandeja, inicio con Windows, **autoactualización de yt-dlp cada 7 días** (desactivable), **Actualizar yt-dlp** manual, **Abrir registro** y carpeta de datos.
+- **Ajustes**: **tamaño de fuente** (8–16 pt) y **color de acento** personalizable, **Buscar actualizaciones** contra las releases de GitHub, **copia de seguridad** (exportar/restaurar un ZIP con ajustes, playlists, favoritos, historial y cola), cookies de YouTube con **auto-fallback** (si YouTube pide anti-bot, reintenta con cookies de Edge/Chrome/Firefox) y **asistente de cookies** (guía paso a paso para exportar `cookies.txt` y comprobación del archivo), formato/bitrate/carpeta de descargas, caché, calidad de streaming, tema, bandeja, inicio con Windows, **autoactualización de yt-dlp cada 7 días** (desactivable), **Actualizar yt-dlp** manual, **Abrir registro** y carpeta de datos.
 
 ## Requisitos
 
 - Windows con Python 3.10+ (probado con 3.15) para ejecutar desde código y para instalar ffmpeg/actualizar yt-dlp bajo demanda.
 - **VLC 64 bits instalado** para reproducir audio: `C:\Program Files\VideoLAN\VLC`.
-- Dependencias Python (`python -m pip install -r requirements.txt`): `PySide6`, `yt-dlp`, `python-vlc`, `requests`, `imageio-ffmpeg` (desarrollo/tests), `mutagen`.
+- Dependencias Python (`python -m pip install -r requirements.txt`): `PySide6-Essentials`, `yt-dlp`, `python-vlc`, `requests`, `imageio-ffmpeg` (desarrollo/tests), `mutagen` y los paquetes `winrt-*` del panel multimedia (opcionales). Para los tests de interfaz: `pytest` y `pytest-qt`.
 - **Inno Setup 7** solo para compilar el instalador (`build_installer.bat`).
 
 ## Cómo ejecutar
@@ -73,7 +74,10 @@ En `%APPDATA%\YMusicDesktop\`: `config.json`, `playlists.json`, `downloads.json`
 
 ```bat
 python -m unittest discover -s tests -v
+python -m pytest tests/test_ui.py -q
 ```
+
+`tests/test_core.py` son las pruebas sin red de lógica y en vivo con VLC; `tests/test_ui.py` son 17 pruebas de interfaz con **pytest-qt** (búsqueda, filtros, cola, playlists, descargas, ajustes, temas y letra) que se ejecutan en modo `offscreen`, sin abrir ventanas.
 
 55 pruebas sin red: modelos, configuración, cola persistente, playlists, descargas, URL de video y playlist, orden/paginación, aleatorio/repetir, letras (texto y sincronizadas), ffmpeg, calidad de streaming, bitrate MP3, caché, fallback de cookies, reintento de streaming, teclas multimedia, descargas, inicio con Windows, historial y favoritos, errores de yt-dlp, filtros de resultados, comprobación de `cookies.txt`, autoactualización de yt-dlp, temporizador y desfase de letra, duración total, copia de seguridad ZIP, resumen de descargas, volumen por pasos, resaltado de la canción actual, historial de búsquedas, presets/bandas del ecualizador, lectura de audio local, MIME de canciones arrastradas y límite de descargas simultáneas, y reproducción real de un WAV con VLC.
 
@@ -81,8 +85,8 @@ Validado en vivo: búsqueda y paginación/orden real, playlist real, descarga a 
 
 ## Compilar
 
-- **App**: `build_exe.bat` → `dist\YMusicDesktop\YMusicDesktop.exe` (~192 MB, sin ffmpeg incrustado).
-- **Instalador**: `build_installer.bat` → `installer_output\YMusicDesktop-Setup-0.7.0.exe`.
+- **App**: `build_exe.bat` → `dist\YMusicDesktop\YMusicDesktop.exe` (usa `YMusicDesktop.spec`, que excluye los módulos de Qt que no se usan: Quick, Qml, Pdf, OpenGL, Svg, Network, traducciones...).
+- **Instalador**: `build_installer.bat` → `installer_output\YMusicDesktop-Setup-0.8.0.exe`.
 
 ## Limitaciones conocidas
 
@@ -91,3 +95,8 @@ Validado en vivo: búsqueda y paginación/orden real, playlist real, descarga a 
 - La letra depende de lrclib.net.
 - La paginación de búsqueda se basa en `ytsearch` de yt-dlp: al pedir páginas muy profundas pueden aparecer duplicados que se filtran automáticamente.
 - Depende de `yt-dlp`; usa **Actualizar yt-dlp** si YouTube cambia.
+
+## Código y versiones
+
+- Repositorio: <https://github.com/ErnestoDev98/ymusic-desktop> (los instaladores se publican en *Releases*).
+- La app comprueba la última release desde **Ajustes → Buscar actualizaciones** y ofrece descargar el instalador.
