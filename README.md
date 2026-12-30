@@ -98,5 +98,5 @@ Validado en vivo: búsqueda y paginación/orden real, playlist real, descarga a 
 
 ## Código y versiones
 
-- Repositorio: <https://github.com/ErnestoDev98/ymusic-destkop> (los instaladores se publican en *Releases*).
+- Repositorio: <https://github.com/ErnestoDev98/ymusic-desktop> (los instaladores se publican en *Releases*).
 - La app comprueba la última release desde **Ajustes → Buscar actualizaciones** y ofrece descargar el instalador.
