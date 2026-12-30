@@ -1,6 +1,6 @@
 ; Instalador de YMusic Desktop (Inno Setup 7)
 #define MyAppName "YMusic Desktop"
-#define MyAppVersion "0.8.0"
+#define MyAppVersion "0.8.1"
 #define MyAppPublisher "Raul"
 #define MyAppExeName "YMusicDesktop.exe"
 #define MyAppId "{{8C6E1D5A-4B2F-4F0E-9B6A-2D7C9E4A1F31}"

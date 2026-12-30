@@ -12,7 +12,6 @@ from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QProgressDialog,
     QCheckBox,
     QColorDialog,
     QComboBox,
@@ -20,6 +19,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -27,10 +27,13 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMessageBox,
     QPlainTextEdit,
+    QProgressDialog,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QVBoxLayout,
+    QWidget,
 )
 
 from . import __version__
@@ -63,8 +66,23 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(600)
         self._config = dict(config)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 14)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 18, 18, 14)
+        outer.setSpacing(10)
+
+        # El contenido va dentro de un área con scroll para que la ventana nunca
+        # sea más alta que la pantalla (los botones quedan siempre visibles).
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        content = QWidget()
+        scroll.setWidget(content)
+        self._scroll = scroll
+        outer.addWidget(scroll, 1)
+
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
         form = QFormLayout()
@@ -277,10 +295,30 @@ class SettingsDialog(QDialog):
         buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        outer.addWidget(buttons)
 
         self.cmb_cookies.currentIndexChanged.connect(self._sync_cookies)
         self._sync_cookies()
+        self._fit_to_screen()
+
+    def _fit_to_screen(self) -> None:
+        """Limita el alto/ancho del diálogo al tamaño disponible de la pantalla."""
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        max_h = max(320, int(avail.height() * 0.88))
+        max_w = max(420, int(avail.width() * 0.92))
+        self.setMaximumHeight(max_h)
+        self.setMaximumWidth(max_w)
+        hint = self.sizeHint()
+        # Alto deseado = el del contenido completo + márgenes y botones.
+        content_h = 0
+        try:
+            content_h = self._scroll.widget().sizeHint().height() + 120
+        except Exception:
+            content_h = hint.height()
+        self.resize(min(max(hint.width(), 600), max_w), min(max(content_h, 320), max_h))
 
     def _sync_cookies(self) -> None:
         is_file = self.cmb_cookies.currentData() == "file"

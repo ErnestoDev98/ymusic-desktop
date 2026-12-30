@@ -187,6 +187,21 @@ def test_settings_dialog_accent_color(qtbot, env):
     assert dlg.result_config()["accent_color"] == ""
 
 
+def test_settings_dialog_fits_screen(qtbot, env):
+    """Ajustes no puede ser mas alto que la pantalla: los botones deben verse."""
+    from PySide6.QtWidgets import QApplication, QDialogButtonBox
+
+    dlg = SettingsDialog(None, store.default_config())
+    qtbot.addWidget(dlg)
+    dlg.show()
+    QApplication.processEvents()
+    screen = QApplication.primaryScreen().availableGeometry()
+    assert dlg.height() <= int(screen.height() * 0.9) + 2
+    box = dlg.findChild(QDialogButtonBox)
+    assert box is not None and box.isVisible()
+    assert box.mapTo(dlg, box.rect().bottomLeft()).y() <= dlg.height()
+
+
 def test_theme_uses_custom_accent_and_font(qtbot, env):
     cfg = store.default_config()
     cfg["accent_color"] = "#00aaff"

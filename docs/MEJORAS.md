@@ -69,6 +69,7 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 - 0.6.0: mini-reproductor flotante, resaltado de la canción actual y duración total de cola/playlist, copia de seguridad ZIP (exportar/restaurar), aviso al terminar la cola de descargas, `Ctrl+↑/↓` volumen y `Ctrl+Shift+Espacio` global.
 - 0.7.0: historial de búsquedas con sugerencias, ecualizador (presets de VLC + 10 bandas manuales), música local en la biblioteca offline, selección múltiple en Favoritos/Historial y arrastrar canciones a una playlist, y 1–3 descargas simultáneas.
 - 0.8.0: panel multimedia de Windows (SMTC: título, artista, carátula, tiempo y botones en el overlay del sistema), reanudar descargas canceladas conservando el `.part` (ajuste + limpieza de parciales viejos), color de acento y tamaño de fuente configurables, «Buscar actualizaciones» contra GitHub Releases, instalador más ligero (se excluyen los módulos de Qt que no se usan) y pruebas de interfaz con pytest-qt.
+- 0.8.1: el diálogo de Ajustes ahora tiene scroll y se limita al alto de la pantalla, así los botones Guardar/Cancelar siempre quedan visibles; nueva prueba de interfaz que lo comprueba.
 
 ## Próxima tanda sugerida
 
