@@ -52,7 +52,7 @@ Esfuerzo: **B** (baja, < 1 h) · **M** (media, unas horas) · **A** (alta, día 
 
 ## G. Distribución y calidad
 
-- [ ] **M25 · Publicar el proyecto en GitHub** — repositorio con historial y releases del instalador (habilita M22 y el respaldo). P2 · Esfuerzo B
+- [x] **M25 · Publicar el proyecto en GitHub** — repositorio con historial y releases del instalador (habilita M22 y el respaldo). P2 · Esfuerzo B
 - [ ] **M26 · Firmar el instalador y el ejecutable** — reducir avisos de SmartScreen/antivirus (requiere certificado de firma de código, de pago). P3 · Esfuerzo B (coste económico)
 - [x] **M27 · Reducir aún más el tamaño** — revisar módulos/plugins de Qt no usados o probar Nuitka. P3 · Esfuerzo A
 - [x] **M28 · Pruebas de interfaz automatizadas** — añadir pruebas con `pytest-qt` para búsqueda, cola, playlists, descargas y letras. P3 · Esfuerzo M
